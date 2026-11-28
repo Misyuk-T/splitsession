@@ -9,7 +9,8 @@ interface Rule {
   containerId?: string;
 }
 
-const openOptions = async (facet: {
+/** Opens Settings as a person first sees it: General open, the other sections closed. */
+const openOptionsClosed = async (facet: {
   ctx: import("@playwright/test").BrowserContext;
 }): Promise<Page> => {
   const page = await facet.ctx.newPage();
@@ -18,6 +19,24 @@ const openOptions = async (facet: {
   await expect(
     page.getByRole("heading", { name: "SplitSession settings" }),
   ).toBeVisible();
+  return page;
+};
+
+/** Opens Settings and opens every section (most tests work inside one of them). */
+const openOptions = async (facet: {
+  ctx: import("@playwright/test").BrowserContext;
+}): Promise<Page> => {
+  const page = await openOptionsClosed(facet);
+  for (const id of ["agent", "rules", "advanced"]) {
+    const toggle = page.locator(`#${id}-toggle`);
+    if ((await toggle.count()) === 0) continue;
+    if ((await toggle.getAttribute("aria-expanded")) === "false")
+      await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  }
+  // The agent switches (title prefix and others) sit behind "Agent options".
+  const agentOptions = page.getByRole("button", { name: "Agent options" });
+  if ((await agentOptions.count()) > 0) await agentOptions.click();
   return page;
 };
 
@@ -56,8 +75,12 @@ test.describe("options page", () => {
       const page = await facet.ctx.newPage();
       await page.setViewportSize({ width: 1000, height: 600 });
       await page.goto(ext(`options.html#${hash}`));
-      const heading = page.getByRole("heading", { name: "For AI agents" });
+      const heading = page.getByRole("button", {
+        name: "For AI agents",
+        exact: true,
+      });
       await expect(heading).toBeFocused();
+      await expect(heading).toHaveAttribute("aria-expanded", "true");
       await expect(heading).toBeInViewport();
       expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
       if (hash === "agent") {
@@ -78,20 +101,67 @@ test.describe("options page", () => {
     const page = await openOptions(facet);
     await page.getByRole("link", { name: "Domain rules" }).click();
     await expect(
-      page.getByRole("heading", { name: "Domain rules" }),
+      page.getByRole("button", { name: "Domain rules", exact: true }),
     ).toBeFocused();
+    await page.close();
+  });
+
+  test("General is open at first, the other sections are closed; a menu click opens and shows a section", async ({
+    facet,
+  }) => {
+    const page = await openOptionsClosed(facet);
+    const toggle = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    await expect(toggle("General")).toHaveAttribute("aria-expanded", "true");
+    for (const name of ["For AI agents", "Domain rules", "Advanced"])
+      await expect(toggle(name)).toHaveAttribute("aria-expanded", "false");
+    await page.getByRole("link", { name: "For AI agents" }).click();
+    await expect(toggle("For AI agents")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await expect(toggle("For AI agents")).toBeInViewport();
+    await expect(toggle("For AI agents")).toBeFocused();
+    // General stays open: several sections can be open at once.
+    await expect(toggle("General")).toHaveAttribute("aria-expanded", "true");
+    // The same menu item again, after the section was closed by hand, opens it again.
+    await toggle("For AI agents").click();
+    await expect(toggle("For AI agents")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await page.getByRole("link", { name: "For AI agents" }).click();
+    await expect(toggle("For AI agents")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await page.close();
+  });
+
+  test("options.html#rules opens Domain rules", async ({ facet }) => {
+    const page = await facet.ctx.newPage();
+    await page.setViewportSize({ width: 1000, height: 600 });
+    await page.goto(ext("options.html#rules"));
+    const toggle = page.getByRole("button", {
+      name: "Domain rules",
+      exact: true,
+    });
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toBeInViewport();
     await page.close();
   });
 
   test("sections come in the order General, For AI agents, Domain rules, Advanced; the top links follow it", async ({
     facet,
   }) => {
-    const page = await openOptions(facet);
+    const page = await openOptionsClosed(facet);
     const names = ["General", "For AI agents", "Domain rules", "Advanced"];
+    await page.locator("#advanced-toggle").click();
     expect(await page.locator("main h2").allInnerTexts()).toEqual(names);
     expect(await page.locator(".opt-nav a").allInnerTexts()).toEqual(names);
     // Export and import and Diagnostics are folded inside Advanced, in that order, and closed.
-    const folded = page.locator("#advanced").getByRole("button");
+    const folded = page.locator("#advanced-body").getByRole("button");
     expect(await folded.allInnerTexts()).toEqual([
       "Export and import",
       "Diagnostics",
@@ -136,7 +206,7 @@ test.describe("options page", () => {
       page.getByRole("button", { name: "Export and import" }),
     ).toBeFocused();
     await page.getByRole("link", { name: "Advanced" }).click();
-    await expect(page.getByRole("heading", { name: "Advanced" })).toBeFocused();
+    await expect(page.locator("#advanced-toggle")).toBeFocused();
     await page.close();
   });
 

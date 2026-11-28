@@ -1,4 +1,6 @@
 import { Disclosure } from "../components/Disclosure";
+import { IconWrench } from "../icons";
+import { Accordion, type SectionState } from "./Accordion";
 import { DiagnosticsBody } from "./DiagnosticsSection";
 import { TransferBody } from "./TransferSection";
 
@@ -10,16 +12,23 @@ export interface AdvancedOpen {
 
 /** The rarely needed things, folded away: moving your containers between machines, and the engine's read-only facts. */
 export const AdvancedSection = ({
+  section,
   open,
   onToggle,
   onChanged,
 }: {
+  section: SectionState;
   open: AdvancedOpen;
   onToggle(key: keyof AdvancedOpen, open: boolean): void;
   onChanged(): void;
 }) => (
-  <section class="opt-section" aria-labelledby="advanced-title" id="advanced">
-    <h2 id="advanced-title">Advanced</h2>
+  <Accordion
+    id="advanced"
+    title="Advanced"
+    icon={<IconWrench />}
+    open={section.open}
+    onToggle={section.onToggle}
+  >
     <div class="opt-card opt-card--rows">
       <div class="opt-row">
         <Disclosure
@@ -46,5 +55,5 @@ export const AdvancedSection = ({
         </Disclosure>
       </div>
     </div>
-  </section>
+  </Accordion>
 );

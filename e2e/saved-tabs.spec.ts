@@ -383,8 +383,7 @@ test.describe("saved tabs", () => {
 
     const page = await facet.ctx.newPage();
     await page.setViewportSize({ width: 900, height: 1000 });
-    await page.goto(ext("options.html"));
-    await page.getByRole("button", { name: "Export and import" }).click();
+    await page.goto(ext("options.html#transfer"));
     const box = page.getByRole("checkbox", {
       name: "Also include tabs (open and saved)",
     });

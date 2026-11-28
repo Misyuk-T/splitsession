@@ -168,7 +168,7 @@ test.describe("agent bridge", () => {
       pill.click(),
     ]);
     await expect(options).toHaveURL(ext("options.html#agent"));
-    const heading = options.getByRole("heading", { name: "For AI agents" });
+    const heading = options.getByRole("button", { name: "For AI agents" });
     await expect(heading).toBeFocused();
     await expect(heading).toBeInViewport();
 
@@ -197,6 +197,38 @@ test.describe("agent bridge", () => {
     await expect(view.locator(".fx-mcp__dot")).toHaveCount(0);
   });
 
+  test("Copy setup prompt puts the install prompt on the clipboard (or shows it when the clipboard is blocked)", async ({
+    facet,
+  }) => {
+    await facet.ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const options = await facet.ctx.newPage();
+    await options.goto(ext("options.html#agent"));
+    await options.bringToFront();
+    await options.getByTestId("bridge-copy-prompt").click();
+    const copied = await options
+      .evaluate(() => navigator.clipboard.readText())
+      .catch(() => null);
+    if (copied !== null) {
+      expect(copied).toContain("splitsession-bridge@latest install --client");
+      await expect(options.getByTestId("bridge-copy-prompt")).toHaveText(
+        "Copied",
+      );
+    } else {
+      // The clipboard cannot be read back here: check the text through "Show prompt".
+      await options.getByRole("button", { name: "Show prompt" }).click();
+    }
+    const shown = options.getByTestId("bridge-prompt");
+    if (copied === null) await expect(shown).toBeVisible();
+    else await options.getByRole("button", { name: "Show prompt" }).click();
+    await expect(shown).toContainText(
+      "splitsession-bridge@latest install --client",
+    );
+    await expect(
+      options.getByRole("button", { name: "Show prompt" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await options.close();
+  });
+
   test('Settings, "For AI agents", turns it on; the popup then shows one row with a counter, and its switch turns it off', async ({
     facet,
   }) => {
@@ -204,7 +236,7 @@ test.describe("agent bridge", () => {
     await expect(popup.getByTestId("bridge-card")).toHaveCount(0); // off: no agent row
 
     const options = await facet.ctx.newPage();
-    await options.goto(ext("options.html"));
+    await options.goto(ext("options.html#agent"));
     await expect(
       options.getByRole("heading", { name: "For AI agents" }),
     ).toBeVisible();
@@ -758,7 +790,7 @@ test.describe("agent bridge", () => {
       "data-status",
       "host-missing",
     );
-    const how = options.getByRole("button", { name: "How to connect" });
+    const how = options.getByRole("button", { name: "Set up by hand" });
     await expect(how).toHaveAttribute("aria-expanded", "false");
     await expect(options.getByTestId("bridge-install-command")).toHaveCount(0);
     await how.click();
@@ -934,7 +966,7 @@ test.describe("agent bridge", () => {
 
     // The first profile has no name yet: with two profiles on, its settings suggest one, and the button leads to the field.
     const options = await facet.ctx.newPage();
-    await options.goto(ext("options.html"));
+    await options.goto(ext("options.html#agent"));
     const hint = options.getByTestId("bridge-name-hint");
     await expect(hint).toContainText("2 Chrome profiles have the bridge on", {
       timeout: 10_000,
@@ -1029,7 +1061,7 @@ test.describe("agent bridge", () => {
     installOldHost(facet);
     await facet.api("updateSettings", { agentBridge: true });
     const options = await facet.ctx.newPage();
-    await options.goto(ext("options.html"));
+    await options.goto(ext("options.html#agent"));
     const card = options.getByTestId("bridge-card");
     await expect(card).toHaveAttribute("data-status", "connected", {
       timeout: 15_000,
@@ -1053,8 +1085,12 @@ test.describe("agent bridge", () => {
         .profileLabel,
     ).toBeNull();
     const options = await facet.ctx.newPage();
-    await options.goto(ext("options.html"));
-    await options.getByRole("button", { name: "Advanced" }).click(); // the profile name is under "Advanced"
+    await options.goto(ext("options.html#agent"));
+    // The profile name is under "Advanced" inside "For AI agents".
+    await options
+      .locator("#agent")
+      .getByRole("button", { name: "Advanced" })
+      .click();
     const field = options.getByRole("textbox", { name: "Profile name" });
     await field.fill("Work");
     await field.press("Enter");

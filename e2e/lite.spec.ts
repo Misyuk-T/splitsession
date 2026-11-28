@@ -274,6 +274,7 @@ test.describe("Lite edition", () => {
     await expect(
       options.getByRole("heading", { name: "Advanced" }),
     ).toBeVisible();
+    await options.getByRole("button", { name: "Advanced" }).click();
     await expect(
       options.getByRole("button", { name: "Export and import" }),
     ).toBeVisible();

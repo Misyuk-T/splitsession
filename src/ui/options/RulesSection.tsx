@@ -12,6 +12,8 @@ import { More } from "../components/More";
 import { Select } from "../components/Select";
 import { TextField } from "../components/TextField";
 import { describeError } from "../format";
+import { IconShield } from "../icons";
+import { Accordion, type SectionState } from "./Accordion";
 
 const ACTIONS = [
   { value: "always", label: "Always open in a container" },
@@ -20,7 +22,9 @@ const ACTIONS = [
 
 export const RulesSection = ({
   containers,
-}: {
+  open,
+  onToggle,
+}: SectionState & {
   containers: ContainerInfo[] | null;
 }) => {
   const [rules, setRules] = useState<DomainRule[] | null>(null);
@@ -95,8 +99,13 @@ export const RulesSection = ({
   };
 
   return (
-    <section class="opt-section" aria-labelledby="rules-title" id="rules">
-      <h2 id="rules-title">Domain rules</h2>
+    <Accordion
+      id="rules"
+      title="Domain rules"
+      icon={<IconShield />}
+      open={open}
+      onToggle={onToggle}
+    >
       <div class="opt-lead">
         <p class="fx-secondary">Decide where a site opens.</p>
         <More id="more-rules" about="domain rules">
@@ -233,6 +242,6 @@ export const RulesSection = ({
           })}
         </ul>
       )}
-    </section>
+    </Accordion>
   );
 };

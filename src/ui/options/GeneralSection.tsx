@@ -8,8 +8,10 @@ import { More } from "../components/More";
 import { Switch } from "../components/Toggle";
 import { WhyStrict } from "../components/WhyStrict";
 import { describeError } from "../format";
+import { IconSliders } from "../icons";
+import { Accordion, type SectionState } from "./Accordion";
 
-export const GeneralSection = () => {
+export const GeneralSection = ({ open, onToggle }: SectionState) => {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [strictBusy, setStrictBusy] = useState(false);
   const [strictError, setStrictError] = useState<string | null>(null);
@@ -53,8 +55,13 @@ export const GeneralSection = () => {
 
   const value = settings ?? DEFAULT_SETTINGS;
   return (
-    <section class="opt-section" aria-labelledby="general-title" id="general">
-      <h2 id="general-title">General</h2>
+    <Accordion
+      id="general"
+      title="General"
+      icon={<IconSliders />}
+      open={open}
+      onToggle={onToggle}
+    >
       <CopyNotice copies={otherCopies} />
       <div class="opt-card opt-card--rows">
         <div class="opt-row">
@@ -191,6 +198,6 @@ export const GeneralSection = () => {
           {error}
         </p>
       )}
-    </section>
+    </Accordion>
   );
 };

@@ -20,7 +20,7 @@ async function withoutConsent(facet: Facet): Promise<void> {
 
 async function openOptions(facet: Facet): Promise<Page> {
   const options = await facet.ctx.newPage();
-  await options.goto(ext("options.html"));
+  await options.goto(ext("options.html#agent"));
   await options.bringToFront(); // keyboard focus: the page must be the active tab
   await expect(
     options.getByRole("heading", { name: "For AI agents" }),

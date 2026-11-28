@@ -771,7 +771,8 @@ test.describe("visible agent activity", () => {
     await facet.api("updateSettings", { agentActivity: false });
 
     const options = await facet.ctx.newPage();
-    await options.goto(ext("options.html"));
+    await options.goto(ext("options.html#agent"));
+    await options.getByRole("button", { name: "Agent options" }).click();
     const toggle = options.getByRole("switch", { name: /Show agent activity/ });
     await expect(toggle).toHaveAttribute("aria-checked", "false");
     await toggle.click();

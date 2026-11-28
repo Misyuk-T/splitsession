@@ -26,9 +26,16 @@
   font-size: var(--fx-text-main);
 }
 .opt-nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--fx-accent);
   text-decoration: none;
   padding: 4px 0;
+}
+.opt-nav a svg {
+  width: 18px;
+  height: 18px;
 }
 .opt-nav a:hover {
   text-decoration: underline;
@@ -51,6 +58,87 @@
 .opt-section h2 {
   font-size: 20px;
   font-weight: 600;
+}
+
+/* A section as an accordion: the heading is one full-width button, icon at the left, chevron at the right. */
+.opt-section {
+  gap: 0;
+}
+.opt-acc__toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--fx-border);
+  border-radius: 12px;
+  background: var(--fx-surface);
+  color: var(--fx-text);
+  font: inherit;
+  font-size: 20px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.opt-acc__toggle:hover {
+  border-color: var(--fx-accent);
+}
+.opt-acc__toggle:focus-visible {
+  outline: 2px solid var(--fx-accent);
+  outline-offset: 2px;
+}
+.opt-acc__icon {
+  display: inline-flex;
+  color: var(--fx-accent);
+}
+.opt-acc__icon svg {
+  width: 22px;
+  height: 22px;
+}
+.opt-acc__title {
+  flex: 1;
+}
+.opt-acc__chevron {
+  display: inline-flex;
+  color: var(--fx-muted);
+  transition: transform 0.15s;
+}
+.opt-acc__chevron--open {
+  transform: rotate(180deg);
+}
+.opt-acc__chevron svg {
+  width: 18px;
+  height: 18px;
+}
+.opt-section__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+}
+
+/* "Connect your AI agent": the main button, the prompt and the by-hand fallback. */
+.opt-connect__main {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 4px 0;
+}
+.opt-prompt {
+  margin: 4px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--fx-border);
+  border-radius: 8px;
+  background: var(--fx-bg);
+  font: var(--fx-text-secondary) / 1.5 var(--fx-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.opt-connect .fx-disclosure,
+.opt-connect > .fx-why {
+  margin-top: 6px;
 }
 .opt-section h3 {
   font-size: var(--fx-text-main);

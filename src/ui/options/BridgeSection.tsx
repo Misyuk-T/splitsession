@@ -14,9 +14,24 @@ import { More } from "../components/More";
 import { TextField } from "../components/TextField";
 import { Switch } from "../components/Toggle";
 import { describeError } from "../format";
+import { IconAgent, IconChevron } from "../icons";
 import { useBridge } from "../useBridge";
+import { Accordion, type SectionState } from "./Accordion";
 
 export const INSTALL_COMMAND = "npx splitsession-bridge install";
+
+/** What "Copy setup prompt" copies: the person pastes it into their AI agent, which then does the install and the checks. */
+export const SETUP_PROMPT = `Please set up the SplitSession agent bridge on this computer, so you can see and use my Chrome tabs through the "splitsession" MCP server.
+
+1. Check that Node.js 20 or newer is installed (\`node -v\`). This works on macOS and Linux only. If Node is missing or too old, tell me and stop.
+2. Install the bridge and register it with yourself. Run:
+   npx -y splitsession-bridge@latest install --client <you>
+   where <you> is the AI app you are running in: claude (Claude Code), codex, cursor, gemini (Gemini CLI), vscode or claude-desktop. If I use Edge, Brave or Arc instead of Chrome, add --browser edge (or brave, arc).
+3. Run \`npx -y splitsession-bridge@latest status\` and tell me in one or two lines what it says.
+4. Ask me to open SplitSession settings → For AI agents, switch "Agent bridge" on and confirm. Wait until I say it is done.
+5. Run \`npx -y splitsession-bridge@latest try\`. Every line should say PASS; if not, show me the failing line and what it means.
+6. Tell me to restart you (this AI app) so the splitsession tools appear. Do not change anything else on my computer.`;
+
 const DOCS_URL =
   "https://github.com/Misyuk-T/splitsession/blob/main/docs/agents.md";
 
@@ -190,13 +205,13 @@ const AgentSwitches = () => {
   );
 };
 
-/** The setup steps, behind a disclosure: only people who want an agent ever open it. */
+/** The fallback: the setup steps by hand, behind a disclosure. */
 const ConnectGuide = ({ bridge }: { bridge: ReturnType<typeof useBridge> }) => {
   const status = bridgeStatus(bridge);
   return (
     <Disclosure
       id="agent-connect"
-      title="How to connect"
+      title="Set up by hand"
       testId="bridge-install"
     >
       <p class="fx-secondary">
@@ -240,25 +255,108 @@ const ConnectGuide = ({ bridge }: { bridge: ReturnType<typeof useBridge> }) => {
   );
 };
 
-/** Settings, "For AI agents": the switches, "How to connect", and what turning it on means. Low-key: one list of rows, the long text behind disclosures. */
-export const BridgeSection = () => {
+/** The main way to connect: copy a prompt and give it to the AI agent. The prompt can be read first, and the steps by hand are the fallback. */
+const ConnectAgent = ({ bridge }: { bridge: ReturnType<typeof useBridge> }) => {
+  const [copied, setCopied] = useState(false);
+  const [blocked, setBlocked] = useState(false);
+  const [shown, setShown] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(SETUP_PROMPT);
+      setBlocked(false);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard blocked: show the text so it can be selected by hand.
+      setBlocked(true);
+      setShown(true);
+    }
+  };
+  return (
+    <div class="opt-row opt-connect" data-testid="bridge-connect">
+      <h3>Connect your AI agent</h3>
+      <div class="opt-connect__main">
+        <Button
+          variant="primary"
+          onClick={() => void copy()}
+          data-testid="bridge-copy-prompt"
+        >
+          {copied ? "Copied" : "Copy setup prompt"}
+        </Button>
+        <button
+          type="button"
+          class="fx-why__toggle"
+          aria-expanded={shown}
+          aria-controls="agent-prompt"
+          onClick={() => setShown(!shown)}
+        >
+          <span>Show prompt</span>
+          <span
+            class={`fx-why__chevron${shown ? " fx-why__chevron--open" : ""}`}
+            aria-hidden="true"
+          >
+            <IconChevron />
+          </span>
+        </button>
+      </div>
+      <p class="fx-secondary">
+        Paste it into Claude Code, Codex, Cursor or Gemini CLI. The agent
+        installs the bridge program, checks it and tells you what to click.
+      </p>
+      {blocked && (
+        <p class="fx-notice fx-notice--error" role="alert">
+          The browser did not allow copying. Select the prompt below and copy it
+          by hand.
+        </p>
+      )}
+      {shown && (
+        <pre
+          id="agent-prompt"
+          class="opt-prompt"
+          aria-label="Setup prompt"
+          data-testid="bridge-prompt"
+        >
+          {SETUP_PROMPT}
+        </pre>
+      )}
+      <ConnectGuide bridge={bridge} />
+    </div>
+  );
+};
+
+/** Settings, "For AI agents": the switch, "Connect your AI agent", the agent options, and what turning it on means. Low-key: the long text behind disclosures. */
+export const BridgeSection = ({ open, onToggle }: SectionState) => {
   const bridge = useBridge();
   const [advanced, setAdvanced] = useState(false);
   const [focusName, setFocusName] = useState(false);
   const nameProfile = () => {
+    onToggle(true);
     setAdvanced(true);
     setFocusName(true);
     // Already open: the field is there, focus it now.
     document.getElementById("bridge-profile-name")?.focus();
   };
   return (
-    <section class="opt-section" aria-labelledby="agent-title" id="agent">
-      <h2 id="agent-title">For AI agents</h2>
+    <Accordion
+      id="agent"
+      title="For AI agents"
+      icon={<IconAgent />}
+      open={open}
+      onToggle={onToggle}
+    >
       <div class="opt-card opt-card--rows">
         <BridgeSwitchCard bridge={bridge} onNameProfile={nameProfile} />
-        <AgentSwitches />
+        <ConnectAgent bridge={bridge} />
         <div class="opt-row">
-          <ConnectGuide bridge={bridge} />
+          <Disclosure
+            id="agent-options"
+            title="Agent options"
+            testId="bridge-options"
+          >
+            <div class="opt-sub opt-sub--rows">
+              <AgentSwitches />
+            </div>
+          </Disclosure>
         </div>
         <div class="opt-row">
           <Disclosure
@@ -348,6 +446,6 @@ export const BridgeSection = () => {
           </Disclosure>
         </div>
       </div>
-    </section>
+    </Accordion>
   );
 };

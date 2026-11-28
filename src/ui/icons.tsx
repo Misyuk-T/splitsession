@@ -93,3 +93,39 @@ export const IconClose = () => (
     <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
   </Icon>
 );
+
+/** Two sliders: "General" settings. */
+export const IconSliders = () => (
+  <Icon>
+    <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
+    <circle cx="15" cy="7" r="2" />
+    <circle cx="9" cy="17" r="2" />
+  </Icon>
+);
+
+/** A small robot head: "For AI agents". */
+export const IconAgent = () => (
+  <Icon>
+    <rect x="5" y="8" width="14" height="11" rx="3" />
+    <path d="M12 8V5.5" />
+    <circle cx="12" cy="4.25" r="1.25" />
+    <circle cx="9.5" cy="13" r=".75" fill="currentColor" stroke="none" />
+    <circle cx="14.5" cy="13" r=".75" fill="currentColor" stroke="none" />
+    <path d="M10 16.25h4M3 12.5v2M21 12.5v2" />
+  </Icon>
+);
+
+/** A shield with a check: "Domain rules". */
+export const IconShield = () => (
+  <Icon>
+    <path d="M12 3l7 3v5.5c0 4.2-2.9 7.6-7 9.5-4.1-1.9-7-5.3-7-9.5V6z" />
+    <path d="M9 12l2 2 4-4" />
+  </Icon>
+);
+
+/** A wrench: "Advanced". */
+export const IconWrench = () => (
+  <Icon>
+    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+  </Icon>
+);

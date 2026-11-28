@@ -150,7 +150,7 @@ test.describe("store build, basic mode", () => {
     const { ctx, api } = await start(PLAIN_PATH);
     await api("grantBridgeConsent", BRIDGE_CONSENT_VERSION);
     const options = await ctx.newPage();
-    await options.goto(`chrome-extension://${EXTENSION_ID}/options.html`);
+    await options.goto(`chrome-extension://${EXTENSION_ID}/options.html#agent`);
     await options.bringToFront();
     const toggle = options.getByRole("switch", { name: /Agent bridge/ });
     await expect(toggle).toBeVisible();
