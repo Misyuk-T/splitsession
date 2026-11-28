@@ -205,27 +205,31 @@ test.describe("agent bridge", () => {
     await options.goto(ext("options.html#agent"));
     await options.bringToFront();
     await options.getByTestId("bridge-copy-prompt").click();
-    const copied = await options
-      .evaluate(() => navigator.clipboard.readText())
-      .catch(() => null);
-    if (copied !== null) {
-      expect(copied).toContain("splitsession-bridge@latest install --client");
-      await expect(options.getByTestId("bridge-copy-prompt")).toHaveText(
-        "Copied",
-      );
-    } else {
-      // The clipboard cannot be read back here: check the text through "Show prompt".
-      await options.getByRole("button", { name: "Show prompt" }).click();
-    }
+    const copyButton = options.getByTestId("bridge-copy-prompt");
+    const showPrompt = options.getByRole("button", { name: "Show prompt" });
     const shown = options.getByTestId("bridge-prompt");
-    if (copied === null) await expect(shown).toBeVisible();
-    else await options.getByRole("button", { name: "Show prompt" }).click();
+    // Either the copy worked ("Copied") or the clipboard is blocked and the prompt unfolds by itself.
+    await expect
+      .poll(
+        async () =>
+          (await copyButton.innerText()) === "Copied" ||
+          (await shown.isVisible()),
+      )
+      .toBe(true);
+    if ((await copyButton.innerText()) === "Copied") {
+      const copied = await options
+        .evaluate(() => navigator.clipboard.readText())
+        .catch(() => null);
+      if (copied !== null)
+        expect(copied).toContain("splitsession-bridge@latest install --client");
+    }
+    if ((await showPrompt.getAttribute("aria-expanded")) === "false")
+      await showPrompt.click();
+    await expect(shown).toBeVisible();
     await expect(shown).toContainText(
       "splitsession-bridge@latest install --client",
     );
-    await expect(
-      options.getByRole("button", { name: "Show prompt" }),
-    ).toHaveAttribute("aria-expanded", "true");
+    await expect(showPrompt).toHaveAttribute("aria-expanded", "true");
     await options.close();
   });
 

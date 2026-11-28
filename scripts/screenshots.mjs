@@ -205,7 +205,7 @@ try {
       {
         scheme,
         before: async (page) => {
-          await page.getByRole("button", { name: "How to connect" }).click();
+          await page.getByRole("button", { name: "Set up by hand" }).click();
           await page.waitForTimeout(200);
           await page.locator("#agent").scrollIntoViewIfNeeded();
         },

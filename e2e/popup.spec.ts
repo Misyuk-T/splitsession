@@ -687,6 +687,16 @@ test.describe("popup", () => {
         await page.emulateMedia({ colorScheme: scheme });
         await page.goto(url);
         await page.waitForTimeout(400);
+        if (name === "options") {
+          // Sections and their disclosures render nothing while closed: open them all (nested ones appear as the outer ones open).
+          const closed = page.locator(
+            'button[aria-expanded="false"]:not([role="combobox"])',
+          );
+          for (let i = 0; i < 20 && (await closed.count()) > 0; i++) {
+            await closed.first().click();
+          }
+          await expect(closed).toHaveCount(0);
+        }
         const audit = await page.evaluate(() => {
           const banned = document.querySelectorAll(
             "select, dialog, datalist, input[type=date], input[type=time], input[type=datetime-local], input[type=month], input[type=week], input[type=color], input[type=range], input[type=number], input[type=email], input[type=url], input[type=tel]",
