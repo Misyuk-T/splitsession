@@ -34,7 +34,7 @@ export interface ExportedContainer {
 
 export interface ExportedRule {
   domain: string;
-  action: "always" | "ask";
+  action: "always" | "ask" | "plain";
   /** ID of an entry of `containers` (for `always`). */
   containerId?: ContainerId;
 }
@@ -75,11 +75,12 @@ export function buildExport(input: {
       .filter(
         (r) =>
           r.action === "ask" ||
+          r.action === "plain" ||
           (r.containerId !== undefined && known.has(r.containerId)),
       )
       .map((r) =>
-        r.action === "ask"
-          ? { domain: r.domain, action: "ask" }
+        r.action === "ask" || r.action === "plain"
+          ? { domain: r.domain, action: r.action }
           : { domain: r.domain, action: "always", containerId: r.containerId },
       ),
   };

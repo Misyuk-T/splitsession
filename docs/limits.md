@@ -359,6 +359,15 @@ that is the person's call, in `chrome://extensions`.
 - Rules are keyed by registrable domain (eTLD+1); a rule for `github.com` covers `gist.github.com` and cannot be
   narrowed to a subdomain. A site is never moved more than four times in ten seconds (loop guard).
 - Rules for a container that is deleted are deleted with it.
+- **The `*` rule** (optional, one, always applied last, only when the site has no rule of its own) opens every other site in
+  a container or outside containers (`plain`), so a container tab that goes anywhere else is replaced by a fresh tab like
+  any other move; without it a site without a rule stays where it is. A tab that was placed on purpose keeps its
+  exemption (see above), and a tab opened by a container page is not moved by `*` while it stays in its parent's container
+  (a login in a popup outlasts the five seconds). Any other cross-site hop of a container tab, including a client-side
+  step of a single sign-on flow in the same tab, is moved, and the session in it may break. The request that
+  triggers a move has already left as the old tab: measured on the e2e stand, a container tab going to a site whose
+  cookie is in its jar sends that cookie once before the fresh tab is opened (the fresh tab sends none). With `*`
+  this happens on every such navigation, not only on sites with a rule. Whether `Referer` is sent was not measured.
 
 **Tab groups** are a view of the containers, with one exception: **every tab inside a group that carries a container's marker
 is in that container.** A website you drag into such a group, or one that is found in it otherwise, is reopened in the

@@ -5,7 +5,7 @@ import { at, expect, ext, test } from "./fixtures";
 
 interface Rule {
   domain: string;
-  action: "always" | "ask";
+  action: "always" | "ask" | "plain";
   containerId?: string;
 }
 
@@ -274,6 +274,91 @@ test.describe("options page", () => {
       .click();
     await expect(page.getByTestId("no-rules")).toBeVisible();
     expect(await facet.api<Rule[]>("listDomainRules")).toEqual([]);
+    await page.close();
+  });
+
+  test('domain rules: the "*" rule for all other sites has its own actions and stays last', async ({
+    facet,
+  }) => {
+    const W = await facet.container("Work");
+    await facet.api("setDomainRule", { domain: "reddit.com", action: "ask" });
+    const page = await openOptions(facet);
+    const site = page.getByLabel("Site");
+    const add = page.getByRole("button", { name: /Add rule|Replace rule/ });
+
+    await site.fill("*");
+    await expect(
+      page.getByText("Applies to every site that has no rule of its own."),
+    ).toBeVisible();
+    // No "ask" for this rule; it can open outside containers instead.
+    await page.getByRole("combobox", { name: "What to do" }).click();
+    await expect(
+      page.getByRole("option", { name: "Ask me every time" }),
+    ).toHaveCount(0);
+    await page.getByRole("option", { name: "Open outside containers" }).click();
+    await expect(page.getByRole("combobox", { name: "Container" })).toHaveCount(
+      0,
+    );
+    await expect(add).toBeEnabled();
+    await add.click();
+    const row = page.getByTestId("rule-row").filter({ hasText: "All other" });
+    await expect(row).toContainText("Open outside containers");
+    expect(await facet.api<Rule[]>("listDomainRules")).toEqual([
+      { domain: "reddit.com", action: "ask" },
+      { domain: "*", action: "plain" },
+    ]);
+
+    // Replaced by a rule for a container; the list keeps it last.
+    await site.fill("*");
+    await expect(
+      page.getByText("This replaces the existing rule for *."),
+    ).toBeVisible();
+    await pick(page, "What to do", "Always open in a container");
+    await pick(page, "Container", W.name);
+    await page.getByRole("button", { name: "Replace rule" }).click();
+    await expect(row).toContainText(`Always open in ${W.name}`);
+    await site.fill("github.com");
+    await pick(page, "What to do", "Ask me every time");
+    await page.getByRole("button", { name: "Add rule" }).click();
+    await expect(page.getByTestId("rule-row").last()).toContainText(
+      "All other sites",
+    );
+    expect(
+      (await facet.api<Rule[]>("listDomainRules")).map((r) => r.domain),
+    ).toEqual(["github.com", "reddit.com", "*"]);
+
+    await row.getByRole("button", { name: /Remove the rule for \*/ }).click();
+    expect(
+      (await facet.api<Rule[]>("listDomainRules")).map((r) => r.domain),
+    ).toEqual(["github.com", "reddit.com"]);
+    await page.close();
+  });
+
+  test('export and import carry the "*" rule', async ({ facet }) => {
+    const W = await facet.container("Work");
+    await facet.api("setDomainRule", { domain: "reddit.com", action: "ask" });
+    await facet.api("setDomainRule", { domain: "*", action: "plain" });
+    const before = await facet.api<Rule[]>("listDomainRules");
+    const page = await openOptions(facet);
+    await openTransfer(page);
+    const plainDownload = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Export", exact: true }).click();
+    const body = readFileSync((await (await plainDownload).path())!, "utf8");
+    expect(JSON.parse(body).rules).toEqual(before);
+
+    await facet.api("removeDomainRule", "*");
+    await facet.api("removeDomainRule", "reddit.com");
+    await page.getByTestId("import-file").setInputFiles({
+      name: "facet.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(body),
+    });
+    const plan = page.getByTestId("import-plan");
+    await expect(plan).toContainText("set 2 domain rules");
+    await plan.getByRole("button", { name: "Import" }).click();
+    await expect(page.getByTestId("transfer-status")).toContainText("2 rules");
+    expect(await facet.api<Rule[]>("listDomainRules")).toEqual(before);
+    expect(W.id).toBeTruthy();
     await page.close();
   });
 

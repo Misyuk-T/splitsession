@@ -67,6 +67,30 @@ describe("buildExport", () => {
   });
 });
 
+describe("the fallback rule in export files", () => {
+  const withFallback = [...rules, { domain: "*", action: "plain" as const }];
+
+  it("is exported and read back, last in the list", () => {
+    const file = buildExport({ containers, rules: withFallback, now: 10 });
+    expect(file.rules).toEqual(withFallback);
+    const parsed = parseExport(JSON.stringify(file));
+    expect(parsed.ok && parsed.file.rules).toEqual(withFallback);
+  });
+
+  it("keeps a fallback rule that names a container", () => {
+    const rule = {
+      domain: "*",
+      action: "always" as const,
+      containerId: "work1",
+    };
+    const file = buildExport({ containers, rules: [rule], now: 10 });
+    expect(file.rules).toEqual([rule]);
+    expect(
+      buildExport({ containers: [containers[1]!], rules: [rule] }).rules,
+    ).toEqual([]);
+  });
+});
+
 describe("parseExport", () => {
   const good = () => buildExport({ containers, rules, now: 10 });
 

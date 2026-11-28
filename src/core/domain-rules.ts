@@ -9,9 +9,13 @@ import type { ContainerId } from "./types";
 /** `chrome.storage.local` key holding the rule list. */
 export const DOMAIN_RULES_KEY = "domainRules";
 
-export type RuleAction = "always" | "ask";
+/** `plain`: open outside containers, like any other site (only meaningful for the fallback rule). */
+export type RuleAction = "always" | "ask" | "plain";
 
-/** One rule per registrable domain (eTLD+1). `containerId` is set exactly for `always`. */
+/** The domain of the fallback rule: it applies to every site without a rule of its own, and is always applied last. */
+export const FALLBACK_DOMAIN = "*";
+
+/** One rule per registrable domain (eTLD+1), or the fallback rule. `containerId` is set exactly for `always`. */
 export interface DomainRule {
   domain: string;
   action: RuleAction;
@@ -82,13 +86,20 @@ export function normalizeRuleDomain(input: string): DomainCheck {
   return { ok: true, domain: key };
 }
 
-/** The rule that applies to a URL, if any. */
+export const isFallbackRule = (rule: DomainRule): boolean =>
+  rule.domain === FALLBACK_DOMAIN;
+
+/** The rule that applies to a URL, if any: the rule of its site, else the fallback rule. */
 export function findRule(
   rules: readonly DomainRule[],
   url: string,
 ): DomainRule | undefined {
   const key = ruleKeyOf(url);
-  return key === null ? undefined : rules.find((r) => r.domain === key);
+  if (key === null) return undefined;
+  return (
+    rules.find((r) => r.domain === key) ??
+    rules.find((r) => r.domain === FALLBACK_DOMAIN)
+  );
 }
 
 export type RuleCheck =
@@ -104,14 +115,21 @@ export function validateRule(
   const r = raw as Record<string, unknown>;
   if (typeof r.domain !== "string")
     return { ok: false, message: 'A rule needs a "domain".' };
-  const domain = normalizeRuleDomain(r.domain);
+  const fallback = r.domain.trim() === FALLBACK_DOMAIN;
+  const domain = fallback
+    ? ({ ok: true, domain: FALLBACK_DOMAIN } as const)
+    : normalizeRuleDomain(r.domain);
   if (!domain.ok) return { ok: false, message: domain.message };
-  if (r.action === "ask")
+  if (r.action === "ask" && !fallback)
     return { ok: true, rule: { domain: domain.domain, action: "ask" } };
+  if (r.action === "plain" && fallback)
+    return { ok: true, rule: { domain: domain.domain, action: "plain" } };
   if (r.action !== "always")
     return {
       ok: false,
-      message: 'A rule\'s action must be "always" or "ask".',
+      message: fallback
+        ? 'The rule for all other sites must be "always" or "plain".'
+        : 'A rule\'s action must be "always" or "ask".',
     };
   if (typeof r.containerId !== "string" || r.containerId === "")
     return { ok: false, message: "Choose the container for “always open in”." };
@@ -129,7 +147,7 @@ export function validateRule(
 
 export type RuleDecision =
   | { kind: "none" }
-  | { kind: "move"; containerId: ContainerId }
+  | { kind: "move"; containerId: ContainerId | null }
   | { kind: "ask" };
 
 /**
@@ -142,6 +160,10 @@ export function decideRule(
 ): RuleDecision {
   if (!rule) return { kind: "none" };
   if (rule.action === "ask") return { kind: "ask" };
+  if (rule.action === "plain")
+    return current === null
+      ? { kind: "none" }
+      : { kind: "move", containerId: null };
   if (rule.containerId === undefined || rule.containerId === current)
     return { kind: "none" };
   return { kind: "move", containerId: rule.containerId };
@@ -155,17 +177,26 @@ export function pruneRules(
   return rules.filter(
     (r) =>
       r.action === "ask" ||
+      r.action === "plain" ||
       (r.containerId !== undefined && known.has(r.containerId)),
   );
 }
 
-/** Insert or replace by domain; the list stays sorted by domain. */
+/** Sort order of the rule list: by domain, the fallback rule last. */
+export function compareRules(a: DomainRule, b: DomainRule): number {
+  return (
+    Number(isFallbackRule(a)) - Number(isFallbackRule(b)) ||
+    a.domain.localeCompare(b.domain)
+  );
+}
+
+/** Insert or replace by domain; the list stays sorted by domain, the fallback rule last. */
 export function upsertRule(
   rules: readonly DomainRule[],
   rule: DomainRule,
 ): DomainRule[] {
-  return [...rules.filter((r) => r.domain !== rule.domain), rule].sort((a, b) =>
-    a.domain.localeCompare(b.domain),
+  return [...rules.filter((r) => r.domain !== rule.domain), rule].sort(
+    compareRules,
   );
 }
 
@@ -173,7 +204,10 @@ export function isDomainRule(x: unknown): x is DomainRule {
   if (typeof x !== "object" || x === null) return false;
   const r = x as Record<string, unknown>;
   if (typeof r.domain !== "string" || r.domain === "") return false;
-  if (r.action === "ask") return r.containerId === undefined;
+  if (r.action === "ask")
+    return r.containerId === undefined && r.domain !== FALLBACK_DOMAIN;
+  if (r.action === "plain")
+    return r.containerId === undefined && r.domain === FALLBACK_DOMAIN;
   return (
     r.action === "always" &&
     typeof r.containerId === "string" &&

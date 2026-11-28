@@ -1,4 +1,5 @@
 import {
+  compareRules,
   type ContainerId,
   DOMAIN_RULES_KEY,
   type DomainRule,
@@ -25,9 +26,7 @@ export class RuleStore {
   async load(): Promise<void> {
     const stored = (await this.area.get(DOMAIN_RULES_KEY))[DOMAIN_RULES_KEY];
     const list = Array.isArray(stored) ? stored.filter(isDomainRule) : [];
-    this.rules = pruneRules(list, this.knownContainers()).sort((a, b) =>
-      a.domain.localeCompare(b.domain),
-    );
+    this.rules = pruneRules(list, this.knownContainers()).sort(compareRules);
   }
 
   list(): DomainRule[] {
