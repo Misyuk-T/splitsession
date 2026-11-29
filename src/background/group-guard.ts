@@ -1,5 +1,6 @@
 import { type ContainerId, isHttpUrl, sleep } from "../core";
 import { splitViewOf } from "./split-view";
+import { isDragRefusal } from "./tab-retry";
 
 export interface GuardTab {
   id?: number;
@@ -66,9 +67,6 @@ const RETRY_MS = 250;
 const MAX_ATTEMPTS = 80;
 const RATE_WINDOW_MS = 10_000;
 const RATE_LIMIT = 10;
-
-const dragRefusal = (error: unknown): boolean =>
-  /cannot be edited|dragging/i.test(String((error as Error)?.message ?? error));
 
 /**
  * The address a loaded website is reopened at: the one the tab was created with when the guard saw it being created (a
@@ -314,7 +312,7 @@ export class GroupGuard {
       try {
         await this.deps.ungroupSplit(split.ids);
       } catch (error) {
-        if (dragRefusal(error)) return "wait";
+        if (isDragRefusal(error)) return "wait";
         throw error; // logged; the next sweep tries again
       }
       this.pendingOwn.delete(tabId);
@@ -333,7 +331,7 @@ export class GroupGuard {
       try {
         await this.deps.placeOwn(tabId, from);
       } catch (error) {
-        if (dragRefusal(error)) return "wait"; // the user still holds a dragged tab: SplitSession's own tab is fixed after the drop
+        if (isDragRefusal(error)) return "wait"; // the user still holds a dragged tab: SplitSession's own tab is fixed after the drop
         throw error; // stays pending: the next sweep fixes the group, it does not reopen the tab
       }
       this.pendingOwn.delete(tabId);
@@ -378,7 +376,7 @@ export class GroupGuard {
       this.deps.moved(fresh, target, this.deps.containerName(target) ?? "");
       return "done";
     } catch (error) {
-      if (dragRefusal(error)) return "wait"; // still being dragged: look again, the drop may put it somewhere else
+      if (isDragRefusal(error)) return "wait"; // still being dragged: look again, the drop may put it somewhere else
       this.deps.log(
         "error",
         `group guard: tab ${tabId} could not be reopened in ${target} (${reason}); the next sweep tries again`,

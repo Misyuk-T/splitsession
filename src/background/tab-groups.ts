@@ -18,6 +18,7 @@ import {
 } from "../core";
 import type { StorageAreaLike } from "../engine/storage/storage-area";
 import { splitIsMixed, splitViewOf } from "./split-view";
+import { retryWhileDragging } from "./tab-retry";
 
 /** `chrome.storage.session` key: Chrome tab-group IDs this module created, with the container each one stands for. */
 export const OWNED_GROUPS_KEY = "ownedGroups";
@@ -784,23 +785,12 @@ export class TabGroupProjection {
   }
 
   /** Chrome refuses to edit tabs while the user is dragging one: wait a moment and try again. */
-  private async retrying<T>(action: () => Promise<T>): Promise<T> {
-    let last: unknown;
-    for (let attempt = 0; attempt < RETRIES; attempt++) {
-      try {
-        return await action();
-      } catch (error) {
-        last = error;
-        if (
-          !/cannot be edited|dragging/i.test(
-            String((error as Error)?.message ?? error),
-          )
-        )
-          throw error;
-        await this.delay(RETRY_DELAY_MS);
-      }
-    }
-    throw last;
+  private retrying<T>(action: () => Promise<T>): Promise<T> {
+    return retryWhileDragging(action, {
+      attempts: RETRIES,
+      delayMs: RETRY_DELAY_MS,
+      delay: this.delay,
+    });
   }
 
   private persist(): Promise<void> {

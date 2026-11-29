@@ -31,8 +31,9 @@ export type DomCommand =
   | { op: "owner"; target: DomTarget }
   | { op: "prepareType"; target: DomTarget; append: boolean }
   | { op: "focus"; target: DomTarget }
-  /** Basic mode (no debugger): the pointer and click events a page script could send, to the element a ref names. */
+  /** Basic mode (no debugger): the pointer and click events a page script could send, to a target element or a viewport point. */
   | { op: "click"; target: DomTarget }
+  | { op: "click"; x: number; y: number }
   /** Basic mode: sets the value of a text field (or contenteditable) the way a script would, with input and change events. */
   | {
       op: "typeInto";
@@ -301,16 +302,13 @@ export function pageDom(cmd: DomCommand): any {
     });
   }
   if (cmd.op === "click") {
-    return withEl(cmd.target, (el: any) => {
-      const b = boxOf(el, true);
-      if (!("rect" in b)) return b;
-      const own = bestBox(el)!; // this frame's own coordinates, which the page's events carry
+    const dispatch = (el: any, cx: number, cy: number, rect: DomRect) => {
       const init = {
         bubbles: true,
         cancelable: true,
         composed: true,
-        clientX: own.l + own.w / 2,
-        clientY: own.t + own.h / 2,
+        clientX: cx,
+        clientY: cy,
         button: 0,
       };
       const pointer = {
@@ -326,7 +324,36 @@ export function pageDom(cmd: DomCommand): any {
       el.dispatchEvent(new MouseEvent("mouseup", init));
       if (typeof el.click === "function") el.click();
       else el.dispatchEvent(new MouseEvent("click", init));
-      return { label: label(el), rect: b.rect };
+      return { label: label(el), rect };
+    };
+    if ("target" in cmd) {
+      return withEl(cmd.target, (el: any) => {
+        const b = boxOf(el, true);
+        if (!("rect" in b)) return b;
+        const own = bestBox(el)!; // this frame's own coordinates, which the page's events carry
+        return dispatch(el, own.l + own.w / 2, own.t + own.h / 2, b.rect);
+      });
+    }
+    if (!(
+      cmd.x >= 0 &&
+      cmd.y >= 0 &&
+      cmd.x < innerWidth &&
+      cmd.y < innerHeight
+    ))
+      return fail(
+        `no element at (${cmd.x}, ${cmd.y}); the viewport is ${innerWidth}x${innerHeight}`,
+      );
+    const el: any = document.elementFromPoint(cmd.x, cmd.y);
+    if (!el)
+      return fail(
+        `no element at (${cmd.x}, ${cmd.y}); the viewport is ${innerWidth}x${innerHeight}`,
+      );
+    const r = el.getBoundingClientRect();
+    return dispatch(el, cmd.x, cmd.y, {
+      x: r.left,
+      y: r.top,
+      w: r.width,
+      h: r.height,
     });
   }
   if (cmd.op === "typeInto") {

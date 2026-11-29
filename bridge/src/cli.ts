@@ -16,6 +16,7 @@ import {
   STORE_EXTENSION_ID,
   UNPACKED_EXTENSION_ID,
 } from "../../src/bridge/protocol";
+import { parseFlags, UsageError } from "./argv";
 import {
   CLIENT_KEYS,
   CLIENT_LABEL,
@@ -104,7 +105,7 @@ export interface CliOptions {
   hostDir?: string;
 }
 
-export class UsageError extends Error {}
+export { UsageError };
 
 function splitValues(raw: string): string[] {
   return raw
@@ -130,22 +131,7 @@ export function parseArgs(
   let hostDir: string | undefined;
   const known = browsersFor(plat);
 
-  for (let i = 0; i < rest.length; i += 1) {
-    let flag = rest[i] ?? "";
-    let value: string | undefined;
-    const eq = flag.indexOf("=");
-    if (flag.startsWith("--") && eq !== -1) {
-      value = flag.slice(eq + 1);
-      flag = flag.slice(0, eq);
-    }
-    const take = () => {
-      if (value !== undefined) return value;
-      i += 1;
-      const next = rest[i];
-      if (next === undefined || next.startsWith("--"))
-        throw new UsageError(`${flag} needs a value`);
-      return next;
-    };
+  parseFlags(rest, (flag, take) => {
     switch (flag) {
       case "--browser":
         browsers.push(...splitValues(take()).map((b) => b.toLowerCase()));
@@ -166,7 +152,7 @@ export function parseArgs(
       default:
         throw new UsageError(`unknown option "${flag}"`);
     }
-  }
+  });
 
   let chosen: BrowserKey[];
   if (browsers.includes("all")) {

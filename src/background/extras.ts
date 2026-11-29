@@ -20,6 +20,7 @@ import {
   type TabsLike,
 } from "./tab-groups";
 import { TabReopener } from "./tab-reopener";
+import { retryWhileDragging } from "./tab-retry";
 
 /** Message to the title-prefix content script of a container tab. */
 export const RENAMED_MESSAGE = "facet/renamed";
@@ -352,20 +353,7 @@ export class Extras {
   /** Closes a tab; while the user still holds a dragged tab Chrome refuses, so this waits for the drop (up to ~20 s). */
   private async removeWithRetry(tabId: number): Promise<void> {
     this.saved.willMove(tabId);
-    for (let attempt = 0; attempt < 80; attempt++) {
-      try {
-        await this.b.tabs.remove(tabId);
-        return;
-      } catch (error) {
-        if (
-          !/cannot be edited|dragging/i.test(
-            String((error as Error)?.message ?? error),
-          )
-        )
-          return; // already gone
-        await new Promise((resolve) => setTimeout(resolve, 250));
-      }
-    }
+    await retryWhileDragging(() => this.b.tabs.remove(tabId)).catch(() => {});
   }
 
   // ---- called from extras-listeners.ts ----

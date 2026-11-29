@@ -1,7 +1,7 @@
 import type { ToolResult } from "../../../bridge/protocol";
 import * as dom from "../dom-tools";
 import { ToolError } from "../errors";
-import { pageClick, type PageRect, pageScroll, pageType } from "../inject";
+import { type PageRect, pageScroll } from "../inject";
 import { tabUrl, type ToolContext, type ToolHandler } from "../tool-context";
 import { type ActionMeta, type Args, json, live } from "../tool-kit";
 import * as hands from "./hands";
@@ -17,33 +17,28 @@ async function basicClick(
   url: string | undefined,
 ): Promise<ToolResult> {
   const t = c.target(a);
-  if (t?.ref !== undefined) {
-    if (a.x !== undefined || a.y !== undefined)
-      throw new ToolError("click: give a ref, a selector or x+y, not several");
-    c.operable(url);
-    const r = await c.onElement<{ label: string; rect: PageRect | null }>(
-      a.tabId,
-      meta,
-      t,
-      (target) => ({ op: "click", target }),
-    );
-    await c.touch(a.tabId, "click", r.rect, meta);
-    return json({ clicked: r.label });
-  }
-  const hasPoint = a.x !== undefined && a.y !== undefined;
-  if (a.selector === undefined && !hasPoint)
+  const hasX = a.x !== undefined;
+  const hasY = a.y !== undefined;
+  if (t && (hasX || hasY))
+    throw new ToolError("click: give a ref, a selector or x+y, not several");
+  if (!t && !(hasX && hasY))
     throw new ToolError("click: give a ref, a selector, or both x and y");
-  if (a.selector === undefined && (a.x === undefined) !== (a.y === undefined))
-    throw new ToolError("click: x and y go together");
-  const { rect, ...result } = (await c.inPage(
-    a.tabId,
-    pageClick,
-    [a.selector ?? null, hasPoint ? a.x : null, hasPoint ? a.y : null],
-    "ISOLATED",
-    meta,
-  )) as { clicked: string; rect: PageRect | null };
-  await c.touch(a.tabId, "click", rect, meta);
-  return json(result);
+  c.operable(url);
+  const r = t
+    ? await c.onElement<{ label: string; rect: PageRect | null }>(
+        a.tabId,
+        meta,
+        t,
+        (target) => ({ op: "click", target }),
+      )
+    : ((await c
+        .domHost(meta)
+        .call(a.tabId, 0, { op: "click", x: a.x, y: a.y })) as {
+        label: string;
+        rect: PageRect | null;
+      });
+  await c.touch(a.tabId, "click", r.rect, meta);
+  return json({ clicked: r.label });
 }
 
 const click: ToolHandler = async (c, a, meta) => {
@@ -65,35 +60,21 @@ const type: ToolHandler = async (c, a, meta) => {
     throw new ToolError(
       "type: give a ref (from snapshot) or a selector of the field",
     );
-  let rect: PageRect | null;
-  let typed: number;
-  if (t.ref === undefined) {
-    const r = (await c.inPage(
-      a.tabId,
-      pageType,
-      [a.selector, a.text, a.append, a.submit],
-      "ISOLATED",
-      meta,
-    )) as { typed: number; rect: PageRect | null };
-    ({ rect, typed } = r);
-  } else {
-    c.operable(tabUrl(tab));
-    const r = await c.onElement<{ typed: number; rect: PageRect | null }>(
-      a.tabId,
-      meta,
-      t,
-      (target) => ({
-        op: "typeInto",
-        target,
-        text: a.text,
-        append: a.append,
-        submit: a.submit,
-      }),
-    );
-    ({ rect, typed } = r);
-  }
-  await c.touch(a.tabId, "type", rect, meta);
-  return json({ typed });
+  c.operable(tabUrl(tab));
+  const r = await c.onElement<{ typed: number; rect: PageRect | null }>(
+    a.tabId,
+    meta,
+    t,
+    (target) => ({
+      op: "typeInto",
+      target,
+      text: a.text,
+      append: a.append,
+      submit: a.submit,
+    }),
+  );
+  await c.touch(a.tabId, "type", r.rect, meta);
+  return json({ typed: r.typed });
 };
 
 /** Choosing an option is the page's own DOM work (the same events a script would send); no debugger. */

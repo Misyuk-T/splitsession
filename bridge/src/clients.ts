@@ -1,27 +1,43 @@
 // Registering the MCP server (`<node> <host copy> mcp`) with AI clients, and taking it out again. Pure text edits
-// (JSON, TOML) are separate from the file and process effects so the tests can drive both with a temporary HOME.
-//
-// Every edit touches only the `splitsession` entry: the rest of the file is kept as it was (JSON is re-serialised with
-// the file's own indent; TOML is edited line by line, so comments and other tables stay byte for byte). A file that
-// changes is first copied to `<file>.bak-<timestamp>`, then replaced atomically (temp file + rename). A file this
-// program cannot edit safely (comments in JSON, an unexpected shape) is left alone and the snippet is printed instead.
+// (JSON in config-io.ts, TOML in codex-toml.ts) are separate from client status/registration here so tests can drive
+// both with a temporary HOME.
 import { spawnSync } from "node:child_process";
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
+import {
+  codexTable,
+  readCodexEntry,
+  registerCodexFile,
+  removeCodexToml,
+  unregisterCodexFile,
+  upsertCodexToml,
+} from "./codex-toml";
+import {
+  ConfigError,
+  deepEqual,
+  MCP_NAME,
+  type Outcome,
+  readJsonDoc,
+  readJsonEntry,
+  registerJson,
+  unregisterJson,
+} from "./config-io";
 import { appSupport } from "./paths";
 
-export const MCP_NAME = "splitsession";
+export {
+  codexTable,
+  ConfigError,
+  MCP_NAME,
+  type Outcome,
+  readCodexEntry,
+  readJsonDoc,
+  readJsonEntry,
+  registerJson,
+  removeCodexToml,
+  unregisterJson,
+  upsertCodexToml,
+};
 
 export const CLIENT_KEYS = [
   "claude",
@@ -70,9 +86,6 @@ export interface ClientCtx {
   now: () => Date;
 }
 
-/** An expected, explainable failure (an unreadable or unusual config file). */
-export class ConfigError extends Error {}
-
 // ----- where each client keeps its configuration -------------------------------------------------------------------
 
 export interface ClientPaths {
@@ -110,6 +123,17 @@ export function clientPaths(
   };
 }
 
+function clientFile(client: ClientKey, paths: ClientPaths): string | null {
+  return {
+    claude: paths.claudeJson,
+    codex: paths.codex,
+    cursor: paths.cursor,
+    "claude-desktop": paths.claudeDesktop,
+    gemini: paths.gemini,
+    vscode: paths.vscode,
+  }[client];
+}
+
 // ----- what is written ---------------------------------------------------------------------------------------------
 
 /** The JSON object each client stores under its servers key. */
@@ -125,444 +149,6 @@ export function jsonEntry(
 /** Key that holds the servers: `servers` in VS Code, `mcpServers` elsewhere. */
 export const serversKey = (client: ClientKey): string =>
   client === "vscode" ? "servers" : "mcpServers";
-
-export function codexTable(node: string, entry: string): string[] {
-  return [
-    `[mcp_servers.${MCP_NAME}]`,
-    `command = ${JSON.stringify(node)}`,
-    `args = ${JSON.stringify([entry, "mcp"])}`,
-  ];
-}
-
-// ----- JSON configs ------------------------------------------------------------------------------------------------
-
-interface JsonDoc {
-  value: Record<string, unknown>;
-  indent: string;
-  newline: boolean;
-  existed: boolean;
-}
-
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
-function deepEqual(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-/** Reads a JSON object file. Missing or empty is an empty object. Comments, syntax errors and non-objects throw. */
-export function readJsonDoc(file: string): JsonDoc {
-  if (!existsSync(file))
-    return { value: {}, indent: "  ", newline: true, existed: false };
-  const raw = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
-  if (raw.trim() === "")
-    return { value: {}, indent: "  ", newline: true, existed: true };
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    throw new ConfigError(
-      `${file} is not plain JSON (comments or a syntax error?), so it was not changed`,
-    );
-  }
-  if (!isObject(value))
-    throw new ConfigError(
-      `${file} does not hold a JSON object, so it was not changed`,
-    );
-  const indent = /^([ \t]+)"/m.exec(raw)?.[1] ?? "  ";
-  return { value, indent, newline: raw.endsWith("\n"), existed: true };
-}
-
-function serversOf(doc: JsonDoc, key: string, file: string) {
-  const v = doc.value[key];
-  if (v === undefined) return undefined;
-  if (!isObject(v))
-    throw new ConfigError(
-      `"${key}" in ${file} is not an object, so it was not changed`,
-    );
-  return v;
-}
-
-/** The `splitsession` entry of a JSON config, or undefined. */
-export function readJsonEntry(
-  file: string,
-  key: string,
-): Record<string, unknown> | undefined {
-  const entry = serversOf(readJsonDoc(file), key, file)?.[MCP_NAME];
-  return isObject(entry) ? entry : undefined;
-}
-
-const stamp = (d: Date) =>
-  d.toISOString().replace(/[-:]/g, "").replace(".", "");
-
-/** Backs up the current file (if any) and replaces it atomically with `text`. Returns the backup path. */
-function writeAtomic(
-  file: string,
-  text: string,
-  ctx: ClientCtx,
-): string | undefined {
-  const target = existsSync(file) ? realpathSync(file) : file; // a symlinked dotfile stays a symlink
-  let backup: string | undefined;
-  let mode = 0o600;
-  if (existsSync(target)) {
-    mode = statSync(target).mode & 0o777;
-    backup = `${target}.bak-${stamp(ctx.now())}`;
-    copyFileSync(target, backup);
-  } else {
-    mkdirSync(path.dirname(target), { recursive: true });
-  }
-  const tmp = `${target}.${process.pid}.tmp`;
-  try {
-    writeFileSync(tmp, text, { mode });
-    renameSync(tmp, target);
-  } catch (error) {
-    rmSync(tmp, { force: true });
-    throw error;
-  }
-  return backup;
-}
-
-export interface Outcome {
-  status: "added" | "updated" | "unchanged" | "removed" | "absent";
-  file: string;
-  backup?: string;
-}
-
-function writeJson(file: string, doc: JsonDoc, ctx: ClientCtx) {
-  const text =
-    JSON.stringify(doc.value, null, doc.indent) + (doc.newline ? "\n" : "");
-  return writeAtomic(file, text, ctx);
-}
-
-export function registerJson(
-  file: string,
-  key: string,
-  entry: Record<string, unknown>,
-  ctx: ClientCtx,
-): Outcome {
-  const doc = readJsonDoc(file);
-  const servers = serversOf(doc, key, file) ?? {};
-  const current = servers[MCP_NAME];
-  if (deepEqual(current, entry)) return { status: "unchanged", file };
-  servers[MCP_NAME] = entry;
-  doc.value[key] = servers;
-  const backup = writeJson(file, doc, ctx);
-  return {
-    status: current === undefined ? "added" : "updated",
-    file,
-    backup,
-  };
-}
-
-export function unregisterJson(
-  file: string,
-  key: string,
-  ctx: ClientCtx,
-): Outcome {
-  if (!existsSync(file)) return { status: "absent", file };
-  const doc = readJsonDoc(file);
-  const servers = serversOf(doc, key, file);
-  if (!servers || !(MCP_NAME in servers)) return { status: "absent", file };
-  delete servers[MCP_NAME];
-  return { status: "removed", file, backup: writeJson(file, doc, ctx) };
-}
-
-// ----- TOML (Codex) ------------------------------------------------------------------------------------------------
-
-interface Header {
-  path: string[];
-  array: boolean;
-}
-
-/** Parses `[a.b."c d"]` / `[[a.b]]` (with an optional comment); null when the line is not a table header. */
-function parseHeader(line: string): Header | null {
-  let i = 0;
-  const ws = () => {
-    while (i < line.length && (line[i] === " " || line[i] === "\t")) i += 1;
-  };
-  ws();
-  if (line[i] !== "[") return null;
-  i += 1;
-  const array = line[i] === "[";
-  if (array) i += 1;
-  const keys: string[] = [];
-  for (;;) {
-    ws();
-    const c = line[i];
-    if (c === '"' || c === "'") {
-      const end =
-        c === '"' ? findBasicEnd(line, i + 1) : line.indexOf("'", i + 1);
-      if (end === -1) return null;
-      const raw = line.slice(i + 1, end);
-      if (c === "'") keys.push(raw);
-      else {
-        try {
-          keys.push(JSON.parse(`"${raw}"`) as string);
-        } catch {
-          return null;
-        }
-      }
-      i = end + 1;
-    } else {
-      const m = /^[A-Za-z0-9_-]+/.exec(line.slice(i));
-      if (!m) return null;
-      keys.push(m[0]);
-      i += m[0].length;
-    }
-    ws();
-    if (line[i] === ".") {
-      i += 1;
-      continue;
-    }
-    break;
-  }
-  if (line[i] !== "]") return null;
-  i += 1;
-  if (array) {
-    if (line[i] !== "]") return null;
-    i += 1;
-  }
-  ws();
-  if (i < line.length && line[i] !== "#") return null;
-  return { path: keys, array };
-}
-
-function findBasicEnd(line: string, from: number): number {
-  for (let i = from; i < line.length; i += 1) {
-    if (line[i] === "\\") i += 1;
-    else if (line[i] === '"') return i;
-  }
-  return -1;
-}
-
-interface LineInfo {
-  header: Header | null;
-  /** The table in effect on this line (a header line belongs to its own table). */
-  table: string[];
-  /** A key/value line (not blank, not a comment, not a header). */
-  keyLine: boolean;
-}
-
-/** Classifies lines, ignoring header-looking text inside multi-line strings and multi-line arrays/inline tables. */
-function scanToml(lines: string[]): LineInfo[] {
-  const infos: LineInfo[] = [];
-  let table: string[] = [];
-  let multi: '"""' | "'''" | null = null;
-  let depth = 0;
-  for (const line of lines) {
-    const startsClean = multi === null && depth === 0;
-    const header = startsClean ? parseHeader(line) : null;
-    if (header) {
-      table = header.path;
-      infos.push({ header, table, keyLine: false });
-      continue;
-    }
-    const t = line.trim();
-    infos.push({
-      header: null,
-      table,
-      keyLine: startsClean && t !== "" && !t.startsWith("#"),
-    });
-    // Advance the string/bracket state over this line.
-    let i = 0;
-    while (i < line.length) {
-      if (multi) {
-        const end = line.indexOf(multi, i);
-        if (end === -1) break;
-        i = end + 3;
-        multi = null;
-        continue;
-      }
-      const c = line[i];
-      if (c === "#") break;
-      if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
-        multi = line.slice(i, i + 3) as '"""' | "'''";
-        i += 3;
-      } else if (c === '"') {
-        const end = findBasicEnd(line, i + 1);
-        i = end === -1 ? line.length : end + 1;
-      } else if (c === "'") {
-        const end = line.indexOf("'", i + 1);
-        i = end === -1 ? line.length : end + 1;
-      } else {
-        if (c === "[" || c === "{") depth += 1;
-        else if ((c === "]" || c === "}") && depth > 0) depth -= 1;
-        i += 1;
-      }
-    }
-  }
-  return infos;
-}
-
-const isOurs = (p: string[]) =>
-  p.length >= 2 && p[0] === "mcp_servers" && p[1] === MCP_NAME;
-
-interface TomlParts {
-  eol: string;
-  lines: string[];
-  infos: LineInfo[];
-  hadNewline: boolean;
-}
-
-function splitToml(text: string): TomlParts {
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const lines = text.split(/\r?\n/);
-  const hadNewline = lines.length > 1 && lines[lines.length - 1] === "";
-  if (hadNewline || text === "") lines.pop();
-  return { eol, lines, infos: scanToml(lines), hadNewline };
-}
-
-function joinToml(p: TomlParts, lines: string[]): string {
-  return lines.length === 0 ? "" : lines.join(p.eol) + p.eol;
-}
-
-/** [start, end) of each table named mcp_servers.splitsession (index 0 = the table itself) and its sub-tables. */
-function ourRanges(p: TomlParts) {
-  const headers = p.infos
-    .map((info, index) => ({ info, index }))
-    .filter((h) => h.info.header);
-  const rangeOf = (index: number) => {
-    const next = headers.find((h) => h.index > index);
-    let end = next ? next.index : p.lines.length;
-    // Blank lines, and comment lines right before the next header (they describe that header), are not ours.
-    while (end - 1 > index) {
-      const t = (p.lines[end - 1] ?? "").trim();
-      if (t === "" || (next && t.startsWith("#"))) end -= 1;
-      else break;
-    }
-    return [index, end] as const;
-  };
-  const main = headers.find(
-    (h) =>
-      !h.info.header?.array &&
-      h.info.header?.path.length === 2 &&
-      isOurs(h.info.header.path),
-  );
-  const subs = headers.filter(
-    (h) => isOurs(h.info.header?.path ?? []) && h !== main,
-  );
-  return {
-    main: main ? rangeOf(main.index) : undefined,
-    subs: subs.map((h) => rangeOf(h.index)),
-  };
-}
-
-/** True when `splitsession` is defined some way this editor does not handle (inline table, dotted keys). */
-function hasForeignDefinition(p: TomlParts): boolean {
-  return p.infos.some((info, i) => {
-    if (!info.keyLine) return false;
-    const line = p.lines[i] ?? "";
-    if (info.table.length === 1 && info.table[0] === "mcp_servers")
-      return /^\s*("splitsession"|'splitsession'|splitsession)\s*[=.]/.test(
-        line,
-      );
-    if (info.table.length === 0)
-      return /^\s*mcp_servers\s*\.\s*("splitsession"|'splitsession'|splitsession)\b/.test(
-        line,
-      );
-    return false;
-  });
-}
-
-/** Adds or replaces `[mcp_servers.splitsession]` (sub-tables the user added stay). */
-export function upsertCodexToml(text: string, table: string[]): string {
-  const p = splitToml(text);
-  if (hasForeignDefinition(p))
-    throw new ConfigError(
-      `${MCP_NAME} is defined in config.toml in a form this installer does not edit (inline table or dotted keys), so it was not changed`,
-    );
-  const { main } = ourRanges(p);
-  const out = [...p.lines];
-  if (main) {
-    out.splice(main[0], main[1] - main[0], ...table);
-  } else {
-    if (out.length > 0 && (out[out.length - 1] ?? "").trim() !== "")
-      out.push("");
-    out.push(...table);
-  }
-  return joinToml(p, out);
-}
-
-/** Removes the table and its sub-tables. Returns the text unchanged when there is none. */
-export function removeCodexToml(text: string): string {
-  const p = splitToml(text);
-  const { main, subs } = ourRanges(p);
-  const ranges = [...(main ? [main] : []), ...subs].sort((a, b) => b[0] - a[0]);
-  if (ranges.length === 0) return text;
-  const out = [...p.lines];
-  for (const [start, end] of ranges) {
-    let from = start;
-    // Take one blank separator line with it when that leaves no double gap.
-    if (
-      from > 0 &&
-      (out[from - 1] ?? "").trim() === "" &&
-      (end >= out.length || (out[end] ?? "").trim() === "")
-    )
-      from -= 1;
-    out.splice(from, end - from);
-  }
-  return joinToml(p, out);
-}
-
-/** command/args of the splitsession table, when present. */
-export function readCodexEntry(
-  text: string,
-): { command?: string; args?: string[] } | undefined {
-  const p = splitToml(text);
-  const { main } = ourRanges(p);
-  if (!main) return undefined;
-  const body = p.lines.slice(main[0] + 1, main[1]);
-  const result: { command?: string; args?: string[] } = {};
-  const cmd = body.find((l) => /^\s*command\s*=/.test(l));
-  if (cmd) {
-    try {
-      const v: unknown = JSON.parse(cmd.replace(/^\s*command\s*=\s*/, ""));
-      if (typeof v === "string") result.command = v;
-    } catch {
-      /* a literal string or odd quoting: reported as present without details */
-    }
-  }
-  const at = body.findIndex((l) => /^\s*args\s*=/.test(l));
-  if (at !== -1) {
-    let joined = (body[at] ?? "").replace(/^\s*args\s*=\s*/, "");
-    for (
-      let i = at + 1;
-      i < body.length && !/\]\s*(#.*)?$/.test(joined);
-      i += 1
-    )
-      joined += (body[i] ?? "").replace(/#.*$/, "");
-    try {
-      const v: unknown = JSON.parse(joined.replace(/,\s*\]/, "]"));
-      if (Array.isArray(v) && v.every((x) => typeof x === "string"))
-        result.args = v as string[];
-    } catch {
-      /* ignore */
-    }
-  }
-  return result;
-}
-
-function registerCodexFile(file: string, ctx: ClientCtx): Outcome {
-  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
-  const table = codexTable(ctx.node, ctx.entry);
-  const current = readCodexEntry(text);
-  if (
-    current?.command === ctx.node &&
-    deepEqual(current.args, [ctx.entry, "mcp"])
-  )
-    return { status: "unchanged", file };
-  const next = upsertCodexToml(text, table);
-  const backup = writeAtomic(file, next, ctx);
-  return { status: current ? "updated" : "added", file, backup };
-}
-
-function unregisterCodexFile(file: string, ctx: ClientCtx): Outcome {
-  if (!existsSync(file)) return { status: "absent", file };
-  const text = readFileSync(file, "utf8");
-  const next = removeCodexToml(text);
-  if (next === text) return { status: "absent", file };
-  return { status: "removed", file, backup: writeAtomic(file, next, ctx) };
-}
 
 // ----- per client --------------------------------------------------------------------------------------------------
 
@@ -585,26 +171,14 @@ function describeEntry(command: unknown, args: unknown): string {
 /** Whether the client is installed here (a cheap check; used for the interactive default only). */
 export function detectClient(client: ClientKey, ctx: ClientCtx): boolean {
   const paths = clientPaths(ctx.home, ctx.platform, ctx.penv);
-  switch (client) {
-    case "claude":
-      return ok(ctx.run("claude", ["--version"]));
-    case "codex":
-      return (
-        ok(ctx.run("codex", ["--version"])) ||
-        existsSync(path.dirname(paths.codex))
-      );
-    case "cursor":
-      return existsSync(path.dirname(paths.cursor));
-    case "claude-desktop":
-      return (
-        paths.claudeDesktop !== null &&
-        existsSync(path.dirname(paths.claudeDesktop))
-      );
-    case "gemini":
-      return existsSync(path.dirname(paths.gemini));
-    case "vscode":
-      return paths.vscode !== null && existsSync(path.dirname(paths.vscode));
-  }
+  if (client === "claude") return ok(ctx.run("claude", ["--version"]));
+  if (client === "codex")
+    return (
+      ok(ctx.run("codex", ["--version"])) ||
+      existsSync(path.dirname(paths.codex))
+    );
+  const file = clientFile(client, paths);
+  return file !== null && existsSync(path.dirname(file));
 }
 
 /** Read-only: is `splitsession` registered with this client, and does it point at the current host copy? */
@@ -622,29 +196,17 @@ export function clientStatus(client: ClientKey, ctx: ClientCtx): ClientStatus {
     detail: `${describeEntry(command, args)} (${file})`,
   });
   try {
-    if (client === "codex") {
-      if (!existsSync(paths.codex))
-        return { state: "absent", detail: paths.codex };
-      const entry = readCodexEntry(readFileSync(paths.codex, "utf8"));
-      return entry
-        ? judge(paths.codex, entry.command, entry.args)
-        : { state: "absent", detail: paths.codex };
-    }
-    const file =
-      client === "claude"
-        ? paths.claudeJson
-        : client === "cursor"
-          ? paths.cursor
-          : client === "claude-desktop"
-            ? paths.claudeDesktop
-            : client === "gemini"
-              ? paths.gemini
-              : paths.vscode;
+    const file = clientFile(client, paths);
     if (!file)
       return { state: "absent", detail: "not available on this system" };
     if (!existsSync(file)) return { state: "absent", detail: file };
-    const key = client === "vscode" ? "servers" : "mcpServers";
-    const entry = readJsonEntry(file, key);
+    if (client === "codex") {
+      const entry = readCodexEntry(readFileSync(file, "utf8"));
+      return entry
+        ? judge(file, entry.command, entry.args)
+        : { state: "absent", detail: file };
+    }
+    const entry = readJsonEntry(file, serversKey(client));
     return entry
       ? judge(file, entry.command, entry.args)
       : { state: "absent", detail: file };
@@ -682,6 +244,15 @@ function viaCli(
   // Idempotent: an older registration (another node, another path) is replaced. Removing a missing one fails; that is fine.
   ctx.run(command, remove);
   return ctx.run(command, add);
+}
+
+/** The `splitsession` entry of a JSON file, ignoring unreadable files (the CLI path then decides). */
+function safeEntry(file: string, key: string) {
+  try {
+    return readJsonEntry(file, key);
+  } catch {
+    return undefined;
+  }
 }
 
 export function registerClient(
@@ -769,14 +340,7 @@ export function registerClient(
       return { ok: true, message: done(label, outcome), outcome };
     }
 
-    const file =
-      client === "cursor"
-        ? paths.cursor
-        : client === "claude-desktop"
-          ? paths.claudeDesktop
-          : client === "gemini"
-            ? paths.gemini
-            : paths.vscode;
+    const file = clientFile(client, paths);
     if (!file) return fail("not available on this system.");
     const outcome = registerJson(
       file,
@@ -790,14 +354,10 @@ export function registerClient(
   }
 }
 
-/** The `splitsession` entry of a JSON file, ignoring unreadable files (the CLI path then decides). */
-function safeEntry(file: string, key: string) {
-  try {
-    return readJsonEntry(file, key);
-  } catch {
-    return undefined;
-  }
-}
+const removedText = (label: string, o: Outcome): string =>
+  o.status === "removed"
+    ? `${label}: removed "${MCP_NAME}" from ${o.file}${o.backup ? ` (backup: ${o.backup})` : ""}.`
+    : `${label}: not registered.`;
 
 export function unregisterClient(client: ClientKey, ctx: ClientCtx): string {
   const label = CLIENT_LABEL[client];
@@ -830,22 +390,10 @@ export function unregisterClient(client: ClientKey, ctx: ClientCtx): string {
       }
       return removedText(label, unregisterCodexFile(file, ctx));
     }
-    const file =
-      client === "cursor"
-        ? paths.cursor
-        : client === "claude-desktop"
-          ? paths.claudeDesktop
-          : client === "gemini"
-            ? paths.gemini
-            : paths.vscode;
+    const file = clientFile(client, paths);
     if (!file) return `${label}: not available on this system.`;
     return removedText(label, unregisterJson(file, serversKey(client), ctx));
   } catch (error) {
     return `${label}: ${error instanceof Error ? error.message : String(error)}.`;
   }
 }
-
-const removedText = (label: string, o: Outcome): string =>
-  o.status === "removed"
-    ? `${label}: removed "${MCP_NAME}" from ${o.file}${o.backup ? ` (backup: ${o.backup})` : ""}.`
-    : `${label}: not registered.`;

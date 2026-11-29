@@ -466,7 +466,7 @@ describe("bridge router: visible agent activity", () => {
   it("click and type pulse at the target, and the rectangle is not part of the answer", async () => {
     const { router, b, events } = withActivity();
     b.scripting.executeScript.mockResolvedValueOnce([
-      { result: { clicked: "<a#go>", rect: { x: 1, y: 2, w: 30, h: 10 } } },
+      { result: { label: "<a#go>", rect: { x: 1, y: 2, w: 30, h: 10 } } },
     ] as never);
     expect(
       JSON.parse(

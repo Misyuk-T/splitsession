@@ -1,6 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
-import { UsageError } from "./cli";
+import { parseFlags, UsageError } from "./argv";
 import type { Dispatcher } from "./dispatch";
 
 /**
@@ -30,22 +30,7 @@ try      a read-only self-test of the running bridge, for people without an AI c
 /** `[--profile <p>] [--tab <id>]` (also `--flag=value`). Throws UsageError. */
 export function parseTryArgs(argv: string[]): TryOptions {
   const out: TryOptions = {};
-  for (let i = 0; i < argv.length; i += 1) {
-    let flag = argv[i] ?? "";
-    let value: string | undefined;
-    const eq = flag.indexOf("=");
-    if (flag.startsWith("--") && eq !== -1) {
-      value = flag.slice(eq + 1);
-      flag = flag.slice(0, eq);
-    }
-    const take = () => {
-      if (value !== undefined) return value;
-      i += 1;
-      const next = argv[i];
-      if (next === undefined || next.startsWith("--"))
-        throw new UsageError(`${flag} needs a value`);
-      return next;
-    };
+  parseFlags(argv, (flag, take) => {
     if (flag === "--profile") {
       const v = take().trim();
       if (v === "") throw new UsageError("--profile needs a value");
@@ -60,7 +45,7 @@ export function parseTryArgs(argv: string[]): TryOptions {
     } else {
       throw new UsageError(`unknown option "${flag}"`);
     }
-  }
+  });
   return out;
 }
 
