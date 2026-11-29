@@ -329,20 +329,23 @@ export function pageDom(cmd: DomCommand): any {
     if ("target" in cmd) {
       return withEl(cmd.target, (el: any) => {
         const b = boxOf(el, true);
-        if (!("rect" in b)) return b;
+        if (!("rect" in b)) {
+          // Selector clicks historically work on hidden/zero-size elements (e.g. <input type=file>, .sr-only)
+          if ("selector" in cmd.target) {
+            const r = el.getBoundingClientRect();
+            return dispatch(el, r.left + r.width / 2, r.top + r.height / 2, {
+              x: r.left,
+              y: r.top,
+              w: r.width,
+              h: r.height,
+            });
+          }
+          return b;
+        }
         const own = bestBox(el)!; // this frame's own coordinates, which the page's events carry
         return dispatch(el, own.l + own.w / 2, own.t + own.h / 2, b.rect);
       });
     }
-    if (!(
-      cmd.x >= 0 &&
-      cmd.y >= 0 &&
-      cmd.x < innerWidth &&
-      cmd.y < innerHeight
-    ))
-      return fail(
-        `no element at (${cmd.x}, ${cmd.y}); the viewport is ${innerWidth}x${innerHeight}`,
-      );
     const el: any = document.elementFromPoint(cmd.x, cmd.y);
     if (!el)
       return fail(
