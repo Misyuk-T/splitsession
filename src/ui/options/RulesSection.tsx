@@ -18,6 +18,7 @@ import { describeError } from "../format";
 const ACTIONS = [
   { value: "always", label: "Always open in a container" },
   { value: "ask", label: "Ask me every time" },
+  { value: "plain", label: "Open outside containers" },
 ];
 /** The rule for all other sites has no "ask"; it can open outside containers instead. */
 const FALLBACK_ACTIONS = [

@@ -8,8 +8,13 @@ import type { ContainerId } from "./types";
 
 /** `chrome.storage.local` key holding the rule list. */
 export const DOMAIN_RULES_KEY = "domainRules";
+/**
+ * `chrome.storage.local` key of the rules older builds cannot read: the "*" rule and the `plain` rules. Kept apart from
+ * `domainRules`, which holds only what every build understands, so a downgrade ignores these instead of choking on them.
+ */
+export const MORE_RULES_KEY = "domainRulesMore";
 
-/** `plain`: open outside containers, like any other site (only meaningful for the fallback rule). */
+/** `plain`: open outside containers, like any other site. */
 export type RuleAction = "always" | "ask" | "plain";
 
 /** The domain of the fallback rule: it applies to every site without a rule of its own, and is always applied last. */
@@ -89,6 +94,13 @@ export function normalizeRuleDomain(input: string): DomainCheck {
 export const isFallbackRule = (rule: DomainRule): boolean =>
   rule.domain === FALLBACK_DOMAIN;
 
+/**
+ * A rule older builds also know: stored in `domainRules` and exported in `rules`. The others go to `domainRulesMore`
+ * and `moreRules`.
+ */
+export const isBasicRule = (rule: DomainRule): boolean =>
+  rule.action !== "plain" && !isFallbackRule(rule);
+
 /** The rule that applies to a URL, if any: the rule of its site, else the fallback rule. */
 export function findRule(
   rules: readonly DomainRule[],
@@ -122,14 +134,14 @@ export function validateRule(
   if (!domain.ok) return { ok: false, message: domain.message };
   if (r.action === "ask" && !fallback)
     return { ok: true, rule: { domain: domain.domain, action: "ask" } };
-  if (r.action === "plain" && fallback)
+  if (r.action === "plain")
     return { ok: true, rule: { domain: domain.domain, action: "plain" } };
   if (r.action !== "always")
     return {
       ok: false,
       message: fallback
         ? 'The rule for all other sites must be "always" or "plain".'
-        : 'A rule\'s action must be "always" or "ask".',
+        : 'A rule\'s action must be "always", "ask" or "plain".',
     };
   if (typeof r.containerId !== "string" || r.containerId === "")
     return { ok: false, message: "Choose the container for “always open in”." };
@@ -206,8 +218,7 @@ export function isDomainRule(x: unknown): x is DomainRule {
   if (typeof r.domain !== "string" || r.domain === "") return false;
   if (r.action === "ask")
     return r.containerId === undefined && r.domain !== FALLBACK_DOMAIN;
-  if (r.action === "plain")
-    return r.containerId === undefined && r.domain === FALLBACK_DOMAIN;
+  if (r.action === "plain") return r.containerId === undefined;
   return (
     r.action === "always" &&
     typeof r.containerId === "string" &&

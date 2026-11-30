@@ -67,27 +67,48 @@ describe("buildExport", () => {
   });
 });
 
-describe("the fallback rule in export files", () => {
-  const withFallback = [...rules, { domain: "*", action: "plain" as const }];
+describe("rules older builds cannot read", () => {
+  const more = [
+    { domain: "bank.com", action: "plain" as const },
+    { domain: "*", action: "plain" as const },
+  ];
 
-  it("is exported and read back, last in the list", () => {
-    const file = buildExport({ containers, rules: withFallback, now: 10 });
-    expect(file.rules).toEqual(withFallback);
-    const parsed = parseExport(JSON.stringify(file));
-    expect(parsed.ok && parsed.file.rules).toEqual(withFallback);
+  it("go to moreRules, so older builds import the rest; a file without any has no such field", () => {
+    expect("moreRules" in buildExport({ containers, rules })).toBe(false);
+    const file = buildExport({
+      containers,
+      rules: [...rules, ...more],
+      now: 10,
+    });
+    expect(file.rules).toEqual(rules);
+    expect(file.moreRules).toEqual(more);
+    expect(JSON.stringify(file.rules)).not.toContain("*");
   });
 
-  it("keeps a fallback rule that names a container", () => {
+  it("are read back together with the others", () => {
+    const file = buildExport({ containers, rules: [...rules, ...more] });
+    const parsed = parseExport(JSON.stringify(file));
+    expect(parsed.ok && parsed.file.rules).toEqual([...rules, ...more]);
+  });
+
+  it("keep a fallback rule that names a container only while the container is in the file", () => {
     const rule = {
       domain: "*",
       action: "always" as const,
       containerId: "work1",
     };
-    const file = buildExport({ containers, rules: [rule], now: 10 });
-    expect(file.rules).toEqual([rule]);
+    expect(buildExport({ containers, rules: [rule] }).moreRules).toEqual([
+      rule,
+    ]);
     expect(
-      buildExport({ containers: [containers[1]!], rules: [rule] }).rules,
-    ).toEqual([]);
+      buildExport({ containers: [containers[1]!], rules: [rule] }).moreRules,
+    ).toBeUndefined();
+  });
+
+  it("reject a domain that is in rules and moreRules both", () => {
+    const file = buildExport({ containers, rules: more });
+    const parsed = parseExport({ ...file, rules: [more[0]], moreRules: more });
+    expect(parsed.ok).toBe(false);
   });
 });
 

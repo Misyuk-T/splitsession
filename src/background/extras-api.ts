@@ -304,14 +304,13 @@ export function createExtrasApi(
       if (containerId !== null && !facet.containers.get(containerId))
         throw new ContainerError(`no container "${containerId}"`);
       if (remember) {
-        // "Remember" with a container: always open the site there. Without one: stop asking (no rule at all).
-        if (containerId !== null)
-          await extras.rules.set({
-            domain: key,
-            action: "always",
-            containerId,
-          });
-        else await extras.rules.remove(key);
+        // "Remember": always open the site there, or, with no container, outside containers (a rule of its own, so the
+        // "*" rule cannot take the site back).
+        await extras.rules.set(
+          containerId !== null
+            ? { domain: key, action: "always", containerId }
+            : { domain: key, action: "plain" },
+        );
       }
       if (facet.getTabContainer(tabId) !== containerId) {
         // The tab changes container (or leaves one): its document may have an opener that could script the new

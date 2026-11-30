@@ -124,7 +124,7 @@ export const Choose = () => {
 
         <Switch
           label={`Remember my choice for ${site}`}
-          description="Next time this site opens in that container without asking. Choosing “no container” stops the questions."
+          description="Next time this site opens in that container without asking. Choosing “no container” always opens it outside containers."
           checked={remember}
           onChange={setRemember}
         />

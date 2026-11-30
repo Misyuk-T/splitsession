@@ -271,6 +271,69 @@ describe("DomainRuleEngine", () => {
     });
   });
 
+  describe("the child of a container page, outside the parent's container", () => {
+    it("is judged by `*` once it is in no container, after the grace period", async () => {
+      const toAlma: DomainRule = {
+        domain: "*",
+        action: "always",
+        containerId: "alma",
+      };
+      const { nav, events, tabs, engine, tick } = setup([toAlma]);
+      tabs.set(1, "home");
+      engine.noteChildOfContainerTab(2, 1);
+      tick(60_000);
+      tabs.set(2, null);
+      expect(await nav(2, "https://example.com/")).toBe("moved");
+      expect(events).toEqual(["replace 2 -> 100 alma https://example.com/"]);
+    });
+
+    it("is forgotten after the grace period once it has left the parent's container", async () => {
+      const { nav, tabs, engine, tick } = setup([
+        { domain: "*", action: "plain" },
+      ]);
+      tabs.set(1, "home");
+      engine.noteChildOfContainerTab(2, 1);
+      tick(60_000);
+      tabs.set(2, null);
+      await nav(2, "https://example.com/");
+      // Back in the old container later: no longer its parent's business.
+      tabs.set(2, "home");
+      expect(await nav(2, "https://example.org/")).toBe("moved");
+    });
+  });
+
+  it("forgets a child that was placed outside its parent's container, even when it comes back before it navigates", async () => {
+    const { nav, events, tabs, engine, exemptions, tick } = setup([
+      { domain: "*", action: "plain" },
+    ]);
+    tabs.set(1, "home");
+    engine.noteChildOfContainerTab(2, 1);
+    tabs.set(2, "home");
+    tick(60_000);
+    // Out of its container and back: a placement each time, and no navigation in between.
+    tabs.set(2, null);
+    engine.noteTabAssigned(2, null);
+    tabs.set(2, "home");
+    engine.noteTabAssigned(2, "home");
+    exemptions.markPlacement(2, "home");
+    // The exemption of the placement covers the first navigation; the second one is judged by "*".
+    expect(await nav(2, "https://example.com/")).toBe("skipped");
+    expect(await nav(2, "https://example.org/")).toBe("moved");
+    expect(events).toEqual(["replace 2 -> 100 null https://example.org/"]);
+  });
+
+  it("keeps a child that is assigned its parent's container", async () => {
+    const { nav, tabs, engine, tick } = setup([
+      { domain: "*", action: "plain" },
+    ]);
+    tabs.set(1, "home");
+    engine.noteChildOfContainerTab(2, 1);
+    tabs.set(2, "home");
+    engine.noteTabAssigned(2, "home");
+    tick(60_000);
+    expect(await nav(2, "https://example.com/")).toBe("skipped");
+  });
+
   it("ignores subframes, prerenders, non-web addresses and tabs without an id", async () => {
     const { nav, events, engine } = setup([always]);
     expect(

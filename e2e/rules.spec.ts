@@ -220,6 +220,67 @@ test.describe("domain rules", () => {
     );
   });
 
+  test('a "plain" rule of a site keeps it out of containers under "*" always', async ({
+    facet,
+  }) => {
+    const W = await facet.container("Work");
+    await facet.api("setDomainRule", {
+      domain: "*",
+      action: "always",
+      containerId: W.id,
+    });
+    await facet.api("setDomainRule", {
+      domain: "b.localhost",
+      action: "plain",
+    });
+    const tab = await facet.openIn(W.name, at("a.localhost", "/whoami"));
+    const out = await followReplacement(facet, tab, () =>
+      go(tab, at("b.localhost", "/whoami")),
+    );
+    expect(
+      await facet.api("getTabContainer", await facet.tabIdOf(out)),
+    ).toBeNull();
+    // Still the site's own rule on the next page of it: nothing moves it back.
+    await go(out, at("b.localhost", "/whoami?again=1"));
+    expect(
+      await facet.api("getTabContainer", await facet.tabIdOf(out)),
+    ).toBeNull();
+  });
+
+  test('a popup of a container page that is in no container is judged by "*" after the grace period', async ({
+    facet,
+  }) => {
+    const A = await facet.container("A");
+    const W = await facet.container("Work");
+    const pa = await facet.openIn(
+      A.name,
+      at("sso.localhost", "/sso/login?user=sso-alice"),
+    );
+    await expect(pa.locator("#user")).toHaveText("sso-alice");
+    await go(pa, at("a.localhost", "/popup-login"));
+    await facet.api("setDomainRule", {
+      domain: "*",
+      action: "always",
+      containerId: W.id,
+    });
+    const popupEvent = facet.ctx.waitForEvent("page");
+    await pa.click("#go");
+    const popup = await popupEvent;
+    await new Promise((r) => setTimeout(r, 6_000));
+    await facet.api("assignTab", await facet.tabIdOf(popup), null);
+    // Taking a tab out of its container is a placement: the navigation that follows is exempt.
+    await go(popup, at("b.localhost", "/whoami"));
+    expect(
+      await facet.api("getTabContainer", await facet.tabIdOf(popup)),
+    ).toBeNull();
+    const moved = await followReplacement(facet, popup, () =>
+      go(popup, at("sso.localhost", "/whoami")),
+    );
+    expect(await facet.api("getTabContainer", await facet.tabIdOf(moved))).toBe(
+      W.id,
+    );
+  });
+
   test('the "*" rule leaves a popup of a container page alone after the grace period, a rule of the site does not', async ({
     facet,
   }) => {
@@ -332,7 +393,7 @@ test.describe("domain rules", () => {
     );
   });
 
-  test('"ask" without remembering asks again; "open without a container" proceeds plain, and remembering that stops the questions', async ({
+  test('"ask" without remembering asks again; "open without a container" proceeds plain, and remembering that stores a "plain" rule for the site', async ({
     facet,
   }) => {
     await facet.api("setDomainRule", { domain: "a.localhost", action: "ask" });
@@ -352,7 +413,9 @@ test.describe("domain rules", () => {
     await page.getByRole("switch", { name: /Remember my choice/ }).click();
     await page.getByTestId("choose-none").click();
     await expect.poll(() => page.url()).toBe(at("a.localhost", "/whoami?q=2"));
-    expect(await facet.api<Rule[]>("listDomainRules")).toEqual([]);
+    expect(await facet.api<Rule[]>("listDomainRules")).toEqual([
+      { domain: "a.localhost", action: "plain" },
+    ]);
     await go(page, at("b.localhost", "/whoami"));
     await go(page, at("a.localhost", "/whoami?q=3"));
     expect(page.url()).toBe(at("a.localhost", "/whoami?q=3"));

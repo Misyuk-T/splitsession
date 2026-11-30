@@ -344,7 +344,13 @@ test.describe("options page", () => {
     const plainDownload = page.waitForEvent("download");
     await page.getByRole("button", { name: "Export", exact: true }).click();
     const body = readFileSync((await (await plainDownload).path())!, "utf8");
-    expect(JSON.parse(body).rules).toEqual(before);
+    // Older builds read `rules` only: the "*" rule is in its own field and they import the rest.
+    expect(JSON.parse(body).rules).toEqual([
+      { domain: "reddit.com", action: "ask" },
+    ]);
+    expect(JSON.parse(body).moreRules).toEqual([
+      { domain: "*", action: "plain" },
+    ]);
 
     await facet.api("removeDomainRule", "*");
     await facet.api("removeDomainRule", "reddit.com");
@@ -359,6 +365,54 @@ test.describe("options page", () => {
     await expect(page.getByTestId("transfer-status")).toContainText("2 rules");
     expect(await facet.api<Rule[]>("listDomainRules")).toEqual(before);
     expect(W.id).toBeTruthy();
+    await page.close();
+  });
+
+  test("import reads a file with moreRules and one without it (an older build's export)", async ({
+    facet,
+  }) => {
+    const page = await openOptions(facet);
+    await openTransfer(page);
+    const file = (extra: object) => ({
+      name: "facet.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(
+        JSON.stringify({
+          format: "facet-export",
+          version: 1,
+          exportedAt: 1,
+          containers: [],
+          rules: [{ domain: "reddit.com", action: "ask" }],
+          ...extra,
+        }),
+      ),
+    });
+    const importFile = async (f: ReturnType<typeof file>) => {
+      await page.getByTestId("import-file").setInputFiles(f);
+      await page
+        .getByTestId("import-plan")
+        .getByRole("button", { name: "Import" })
+        .click();
+    };
+    await importFile(file({}));
+    await expect(page.getByTestId("transfer-status")).toContainText("1 rule.");
+    expect(await facet.api<Rule[]>("listDomainRules")).toEqual([
+      { domain: "reddit.com", action: "ask" },
+    ]);
+    await importFile(
+      file({
+        moreRules: [
+          { domain: "bank.com", action: "plain" },
+          { domain: "*", action: "plain" },
+        ],
+      }),
+    );
+    await expect(page.getByTestId("transfer-status")).toContainText("3 rules");
+    expect(await facet.api<Rule[]>("listDomainRules")).toEqual([
+      { domain: "bank.com", action: "plain" },
+      { domain: "reddit.com", action: "ask" },
+      { domain: "*", action: "plain" },
+    ]);
     await page.close();
   });
 

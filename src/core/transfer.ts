@@ -1,5 +1,5 @@
 import { CookieJar } from "./jar/cookie-jar";
-import { type DomainRule, validateRule } from "./domain-rules";
+import { type DomainRule, isBasicRule, validateRule } from "./domain-rules";
 import { collapseName, MAX_STORED_NAME } from "./names";
 import {
   isSavableUrl,
@@ -44,7 +44,13 @@ export interface ExportFile {
   version: typeof EXPORT_VERSION;
   exportedAt: number;
   containers: ExportedContainer[];
+  /** Parsed files: all rules, `moreRules` included. Built files: only the rules every build reads. */
   rules: ExportedRule[];
+  /**
+   * Present only when there are rules older builds cannot read (the "*" rule, `plain` rules); older builds ignore the
+   * field, so such a file is still version 1 and imports there with the other rules.
+   */
+  moreRules?: ExportedRule[];
   /** Present only when exported with "include cookie jars". Keyed by container ID. */
   jars?: Record<ContainerId, Cookie[]>;
   /**
@@ -52,6 +58,16 @@ export interface ExportFile {
    * Importing stores them as the container's saved tabs; nothing is opened. Files without it are still version 1.
    */
   tabs?: Record<ContainerId, SavedTab[]>;
+}
+
+function exportRule(
+  r: DomainRule,
+  known: ReadonlySet<ContainerId>,
+): ExportedRule[] {
+  if (r.action === "ask" || r.action === "plain")
+    return [{ domain: r.domain, action: r.action }];
+  if (r.containerId === undefined || !known.has(r.containerId)) return [];
+  return [{ domain: r.domain, action: "always", containerId: r.containerId }];
 }
 
 export function buildExport(input: {
@@ -71,19 +87,12 @@ export function buildExport(input: {
       name: c.name,
       color: c.color,
     })),
-    rules: input.rules
-      .filter(
-        (r) =>
-          r.action === "ask" ||
-          r.action === "plain" ||
-          (r.containerId !== undefined && known.has(r.containerId)),
-      )
-      .map((r) =>
-        r.action === "ask" || r.action === "plain"
-          ? { domain: r.domain, action: r.action }
-          : { domain: r.domain, action: "always", containerId: r.containerId },
-      ),
+    rules: input.rules.filter(isBasicRule).flatMap((r) => exportRule(r, known)),
   };
+  const more = input.rules
+    .filter((r) => !isBasicRule(r))
+    .flatMap((r) => exportRule(r, known));
+  if (more.length > 0) file.moreRules = more;
   if (input.jars) {
     file.jars = {};
     for (const c of input.containers)
@@ -133,9 +142,11 @@ export function parseExport(input: string | unknown): ParseOutcome {
   if (!Array.isArray(d.containers))
     return fail('The export has no "containers" list.');
   if (!Array.isArray(d.rules)) return fail('The export has no "rules" list.');
+  if (d.moreRules !== undefined && !Array.isArray(d.moreRules))
+    return fail('"moreRules" must be a list.');
   if (d.containers.length > MAX_CONTAINERS)
     return fail(`Too many containers (more than ${MAX_CONTAINERS}).`);
-  if (d.rules.length > MAX_RULES)
+  if (d.rules.length + (d.moreRules?.length ?? 0) > MAX_RULES)
     return fail(`Too many rules (more than ${MAX_RULES}).`);
 
   const containers: ExportedContainer[] = [];
@@ -171,7 +182,7 @@ export function parseExport(input: string | unknown): ParseOutcome {
 
   const rules: ExportedRule[] = [];
   const domains = new Set<string>();
-  for (const [index, raw] of d.rules.entries()) {
+  for (const [index, raw] of [...d.rules, ...(d.moreRules ?? [])].entries()) {
     const checked = validateRule(raw, ids);
     if (!checked.ok) return fail(`Rule ${index + 1}: ${checked.message}`);
     if (domains.has(checked.rule.domain))
@@ -180,9 +191,9 @@ export function parseExport(input: string | unknown): ParseOutcome {
       );
     domains.add(checked.rule.domain);
     rules.push(
-      checked.rule.action === "ask"
-        ? { domain: checked.rule.domain, action: "ask" }
-        : ({ ...checked.rule } as ExportedRule),
+      checked.rule.action === "always"
+        ? ({ ...checked.rule } as ExportedRule)
+        : { domain: checked.rule.domain, action: checked.rule.action },
     );
   }
 

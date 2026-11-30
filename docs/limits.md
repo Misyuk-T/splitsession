@@ -368,6 +368,10 @@ that is the person's call, in `chrome://extensions`.
   triggers a move has already left as the old tab: measured on the e2e stand, a container tab going to a site whose
   cookie is in its jar sends that cookie once before the fresh tab is opened (the fresh tab sends none). With `*`
   this happens on every such navigation, not only on sites with a rule. Whether `Referer` is sent was not measured.
+  With `*` set to `plain`, a container tab that leaves for an ordinary site still goes through the service-worker policy
+  first: the site it left for (the old tab's destination) is added to the managed list, its service workers are removed and
+  its content scripts stay registered, although no container ever shows it. A rule `plain` for a single site works the
+  same way as a rule for a container: the site is moved out of the container, and `*` does not take it back.
 
 **Tab groups** are a view of the containers, with one exception: **every tab inside a group that carries a container's marker
 is in that container.** A website you drag into such a group, or one that is found in it otherwise, is reopened in the

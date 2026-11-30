@@ -84,6 +84,15 @@ export class DomainRuleEngine {
       this.children.set(child, { container, at: this.now() });
   }
 
+  /**
+   * A tab was placed in `containerId` (null: out of every container). A child placed anywhere but its parent's
+   * container has left its parent's hands for good, also when it comes back before it navigates.
+   */
+  noteTabAssigned(tabId: number, containerId: ContainerId | null): void {
+    const child = this.children.get(tabId);
+    if (child && containerId !== child.container) this.children.delete(tabId);
+  }
+
   forgetTab(tabId: number): void {
     this.actions.delete(tabId);
     this.children.delete(tabId);
@@ -118,17 +127,21 @@ export class DomainRuleEngine {
     // A tab opened by a container page is its parent's business for its first moments (OAuth popups!): while it is
     // being assigned the parent's container (the registry already says so before the placement event fires) and
     // while it keeps it, it is not judged. Moved elsewhere in the meantime, it is a tab like any other.
-    const inParentsHands =
-      child !== undefined && (current === null || current === child.container);
-    if (inParentsHands && this.now() - child.at <= CHILD_GRACE_MS)
-      return "skipped";
+    const inParentsContainer =
+      child !== undefined && current === child.container;
+    if (child) {
+      const age = this.now() - child.at;
+      if (age <= CHILD_GRACE_MS) {
+        if (current === null || inParentsContainer) return "skipped";
+      } else if (!inParentsContainer) this.children.delete(tabId);
+    }
 
     const exempt = this.exemptions.check(tabId, current, site);
     const rule = findRule(this.deps.rules(), url);
     if (!rule || exempt) return "skipped";
     // The fallback rule leaves such a tab alone for as long as it stays in its parent's container: a login in a popup
     // takes longer than the grace period, and replacing the popup would cut its `window.opener`.
-    if (inParentsHands && isFallbackRule(rule)) return "skipped";
+    if (inParentsContainer && isFallbackRule(rule)) return "skipped";
     const decision = decideRule(rule, current);
     if (decision.kind === "none") return "skipped";
     if (!this.allowAction(tabId)) {

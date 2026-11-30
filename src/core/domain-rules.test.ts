@@ -170,7 +170,7 @@ describe("the fallback rule", () => {
     expect(decideRule(rule, "alma")).toEqual({ kind: "none" });
   });
 
-  it("is validated: always or plain, never ask; plain only for the fallback", () => {
+  it("is validated: the fallback takes always or plain, never ask; a site takes plain too", () => {
     const known = new Set(["alma"]);
     expect(validateRule({ domain: " * ", action: "plain" }, known)).toEqual({
       ok: true,
@@ -183,9 +183,10 @@ describe("the fallback rule", () => {
       ).ok,
     ).toBe(true);
     expect(validateRule({ domain: "*", action: "ask" }, known).ok).toBe(false);
-    expect(validateRule({ domain: "a.com", action: "plain" }, known).ok).toBe(
-      false,
-    );
+    expect(validateRule({ domain: "a.com", action: "plain" }, known)).toEqual({
+      ok: true,
+      rule: { domain: "a.com", action: "plain" },
+    });
   });
 
   it("stays last in the list and survives pruning", () => {
@@ -204,7 +205,7 @@ describe("the fallback rule", () => {
   it("isDomainRule accepts the stored shapes only", () => {
     expect(isDomainRule({ domain: "*", action: "plain" })).toBe(true);
     expect(isDomainRule({ domain: "*", action: "ask" })).toBe(false);
-    expect(isDomainRule({ domain: "a.com", action: "plain" })).toBe(false);
+    expect(isDomainRule({ domain: "a.com", action: "plain" })).toBe(true);
     expect(
       isDomainRule({ domain: "*", action: "plain", containerId: "x" }),
     ).toBe(false);

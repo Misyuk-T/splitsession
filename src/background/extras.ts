@@ -293,6 +293,7 @@ export class Extras {
         // Synchronous: this placement exempts the tab's next navigation from domain rules, and that navigation may
         // follow immediately.
         this.exemptions.markPlacement(event.tabId, event.containerId);
+        this.engine.noteTabAssigned(event.tabId, event.containerId);
         void this.ready.then(() => {
           void this.groups.tabAssigned(event.tabId, event.containerId);
           void this.badges.apply(event.tabId);
