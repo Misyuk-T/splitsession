@@ -323,6 +323,7 @@ export const test = base.extend<
     // Rules and settings outlive a test in the shared browser: start from the defaults.
     for (const rule of await api<Array<{ domain: string }>>("listDomainRules"))
       await api("removeDomainRule", rule.domain);
+    await api("setSortMode", "created"); // the popup's container order is a stored preference too
     await api("updateSettings", {
       tabGroups: true,
       titlePrefix: true,

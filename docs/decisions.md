@@ -2185,3 +2185,38 @@ build no longer asks for `debugger`, and `nativeMessaging` is optional.
   tab), `bridge/src/dispatch.test.ts` and `mcp.test.ts` (served tools). e2e: `store-basic.spec.ts` (the real store manifest and
   gate; a refusal in the options page; the real host and MCP server against a store build: tool list, snapshot, click and type by
   ref, select, scroll, wait, screenshot, refusals), `store-upgrade.spec.ts` (same `permissions` as Lite after the update).
+
+## Open link in container, and sorting in the popup (2026-12-01)
+
+Issue #1 asked for a right-click "open link in container" and a way to sort the containers in the popup. Collapsible groups
+were left out of this change.
+
+- **`contextMenus` is safe for the store update.** It shows no install warning, so adding it to the required permissions does
+  not disable the extension for people who have it (what `debugger` and `nativeMessaging` would do, see "The store item
+  becomes Full"). It is in every edition, so the store package still has Lite's permission list exactly. `check-store.mjs` and
+  `check-lite.mjs` only forbid permissions and list none, so neither changed.
+- **The menu is A–Z, the popup is configurable.** A context menu is rebuilt by the extension and has no place for a user
+  control, and a menu that reorders itself as you use it is harder to hit blind. The popup is where a person looks at the whole
+  list, so it has the control (Created, Name A–Z, Recently used) and the default stays "Created", today's order.
+- **Menu construction.** The whole menu is removed and built again on worker start and on every container create, rename and
+  delete (colour is not in the menu). Rebuilds run one at a time on one promise chain, so two quick ones cannot hit "duplicate
+  id". `minimum_chrome_version` is 119 and `removeAll()` returns a Promise only from Chrome 123 (`create()` never does), so both
+  are wrapped in callbacks that read `runtime.lastError`. No containers: no menu.
+- **A new event.** The engine had `container-updated` and `container-deleted` but no event for a container being added.
+  `container-created` is emitted from `Facet.createContainer` and `Facet.restoreContainer`; every other way a container appears
+  (`ensureContainer`, import, restore from leftover groups) goes through one of the two.
+- **The click.** The handler opens the link through the same `openInContainer` as everything else: a blank tab, put into the
+  container, then navigated, so the first request is isolated. It is a background tab next to the source tab, no opener. The
+  user's pick wins over a domain rule: the new tab is marked for the link's site (`ExemptionManager.markSite`, as `applyChoice`
+  does). Known costs: no `Referer`; incognito tabs are ignored (the engine does not handle them anywhere).
+- **Why `lastUsedAt` is its own storage key.** `Container` is what the export file holds (`EXPORT_VERSION`); a field that
+  changes on every tab switch does not belong in it, would make exports differ for no reason, and would make every use a write
+  to the containers record. The times are a map in `containerLastUsed`, not exported, dropped with the container. Writes: the
+  first change goes out at once, later ones within 30 s share one trailing write; `runtime.onSuspend` is not relied on.
+- **Why the sort mode is not a `Settings` key.** `Settings` is boolean-only and every settings write is broadcast to the content
+  scripts, which have no use for a UI preference. It lives in `popupSortMode` (the pattern of `bridgeProfileLabel`) and is read
+  and written through `getSortMode` / `setSortMode`; the default is stored as no key.
+- **Tests.** Unit: menu builder, click handler, sort function, usage tracker, sort store. e2e: `context-menu.spec.ts` (the same
+  link in two containers carries each container's cookie on its first request; placement; a site with an "always" rule stays
+  in the chosen container; failures open nothing), `popup-sort.spec.ts` (three modes, survives reopening, follows activating a
+  container tab). Chrome's native menu is not covered (Playwright cannot open it).

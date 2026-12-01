@@ -12,18 +12,25 @@ import {
   ruleKeyOf,
   type SavedTab,
   type Settings,
+  type SortMode,
 } from "../core";
 import { ContainerError } from "../engine/storage/container-store";
 import type { StorageAreaLike } from "../engine/storage/storage-area";
 import type { FacetApi } from "./api";
 import type { Extras } from "./extras";
-import type { Facet } from "./facet";
+import type { ContainerInfo, Facet } from "./facet";
 import { GroupRestore, type RestoreTab } from "./group-restore";
 import { SavedTabsReopener } from "./saved-tabs-reopen";
+import { readSortMode, writeSortMode } from "./sort-store";
 import { exportData, importData, type ImportSummary } from "./transfer-apply";
 
 /** The Stage C part of the API: settings, domain rules, export/import and the helpers of the choose page and popup. */
 export interface ExtrasApi {
+  /** The containers with the time each was last used (`lastUsedAt`; missing: never). */
+  listContainers(): Promise<ContainerInfo[]>;
+  /** The popup's container order (a UI preference, kept in its own storage key). */
+  getSortMode(): Promise<SortMode>;
+  setSortMode(mode: SortMode): Promise<SortMode>;
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
   listDomainRules(): Promise<DomainRule[]>;
@@ -79,6 +86,9 @@ export interface ExtrasApi {
 }
 
 export const EXTRAS_METHODS = [
+  "listContainers",
+  "getSortMode",
+  "setSortMode",
   "getSettings",
   "updateSettings",
   "listDomainRules",
@@ -107,6 +117,7 @@ export function createExtrasApi(
   extras: Extras,
   b: typeof browser = browser,
 ): { assignTab: FacetApi["assignTab"] } & ExtrasApi {
+  const local = b.storage.local as unknown as StorageAreaLike;
   const ready = async () => {
     await facet.ready;
     await extras.ready;
@@ -191,6 +202,16 @@ export function createExtrasApi(
 
   return {
     assignTab,
+
+    listContainers: async () => {
+      await ready();
+      return facet.listContainers().map((c) => {
+        const lastUsedAt = extras.usage.get(c.id);
+        return lastUsedAt === undefined ? c : { ...c, lastUsedAt };
+      });
+    },
+    getSortMode: async () => readSortMode(local),
+    setSortMode: async (mode) => writeSortMode(local, mode),
 
     getSettings: async () => (await ready(), extras.settings.get()),
     updateSettings: async (patch) => {

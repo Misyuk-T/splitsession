@@ -12,5 +12,6 @@ export * from "./restore";
 export * from "./saved-tabs";
 export * from "./settings";
 export * from "./site";
+export * from "./sort";
 export * from "./transfer";
 export * from "./types";

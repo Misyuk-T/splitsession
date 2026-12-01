@@ -31,5 +31,9 @@ export function main(): void {
   registerCopyListeners(copies, facet.log);
   // Same API on the worker global, for e2e tests (Playwright `worker.evaluate`) and debugging from DevTools.
   (globalThis as { facet?: unknown }).facet = api;
+  // Same for the right-click menu: Playwright cannot open Chrome's native menu, so e2e calls its click handler with a made-up
+  // `info` and `tab` (e2e/context-menu.spec.ts). Not part of the API: no page can call it.
+  (globalThis as { facetMenuClick?: unknown }).facetMenuClick =
+    extras.handleMenuClick;
   void extras.start(facet.start()).then(() => agent?.start());
 }

@@ -11,7 +11,7 @@ Facts about our builds (from `pnpm build` and `pnpm build:lite` on 2026-10-14, `
 
 | | Lite | Full |
 | --- | --- | --- |
-| `permissions` | declarativeNetRequest, webRequest, scripting, tabs, tabGroups, storage, webNavigation, browsingData, alarms, sessions | the same + `nativeMessaging`, `debugger` (unpacked Full). The **store build** (`pnpm build:store`, basic mode, from 2026-11-04) has Lite's list exactly and `optional_permissions: ["nativeMessaging"]`; no `debugger` |
+| `permissions` | declarativeNetRequest, webRequest, scripting, tabs, tabGroups, storage, webNavigation, browsingData, alarms, sessions, contextMenus (from 2026-12-01) | the same + `nativeMessaging`, `debugger` (unpacked Full). The **store build** (`pnpm build:store`, basic mode, from 2026-11-04) has Lite's list exactly and `optional_permissions: ["nativeMessaging"]`; no `debugger` |
 | `host_permissions` | `<all_urls>` | `<all_urls>` |
 | `optional_permissions` | `cookies` | `cookies` |
 | `key` | none | yes (fixed ID `hapfikidacgfgnnajkgnaednpgnhmffk`) |

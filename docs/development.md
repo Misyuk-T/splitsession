@@ -112,7 +112,10 @@ build can share one ID (`e2e/store-upgrade.spec.ts`).
   rectangle, hidden flag) from the extension's ISOLATED world with `scripting.executeScript` run in the worker.
 - In the service worker the whole API is `globalThis.facet`; the e2e fixture also has `facet.tabInfo(id)` (title, group,
   badge as Chrome reports them), `facet.groupInfo(id)` and `facet.inWorker(fn, arg)`.
-- The fixture resets domain rules and settings before every test; containers and tabs from earlier tests stay.
+- `globalThis.facetMenuClick(info, tab)` in the worker is the click handler of the "Open link in container" menu (Playwright cannot
+  open Chrome's native menu); `e2e/context-menu.spec.ts` calls it with `{ menuItemId: "splitsession-open-link:<containerId>", linkUrl }`
+  and a real tab.
+- The fixture resets domain rules, settings and the popup's sort order before every test; containers and tabs from earlier tests stay.
 
 What is and is not isolated: [limits.md](limits.md).
 

@@ -104,6 +104,7 @@ Lite is no longer uploaded to the Chrome Web Store; it can still be built from t
 | `declarativeNetRequest`, `webRequest` | replacing a container tab's cookies on its requests and capturing the cookies the site sets into that container's jar |
 | `scripting` | registering and running the script that namespaces `document.cookie`, `localStorage` and the like per container (Full also uses it to read pages for the agent) |
 | `tabs`, `tabGroups`, `webNavigation`, `sessions` | knowing which tab belongs to which container, showing containers as tab groups, and putting tabs back after a restart or "Reopen closed tab" |
+| `contextMenus` | the "Open link in container" item in the right-click menu of a link |
 | `storage` | keeping your containers, jars, rules and settings on your device |
 | `browsingData` | removing service workers (which could answer a container tab with another account's data); it removes service workers only |
 | `alarms` | housekeeping timers in the extension's background worker |

@@ -166,6 +166,9 @@ export default defineConfig({
       "alarms",
       // Container tabs that come back: which recently-closed tab or window was just reopened (docs/decisions.md).
       "sessions",
+      // The right-click item "Open link in container" (docs/decisions.md). No install warning, so adding it does not disable
+      // the extension on a store update. scripts/check-store.mjs and check-lite.mjs only forbid permissions, none lists them.
+      "contextMenus",
       // Full only. Agent bridge (off by default): talk to the local native host `com.splitsession.bridge` (docs/agents.md).
       // The store build asks for it at runtime instead (`optional_permissions`), so the update from Lite adds no required permission.
       ...(full && (edition !== "store" || grantNativeMessaging)

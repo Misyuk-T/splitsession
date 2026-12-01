@@ -74,6 +74,8 @@ export interface ContainerInfo extends Container {
   tabCount: number;
   /** Tabs kept for the container since its last tab closed (`savedTabs`): one click on it opens them again. */
   savedCount: number;
+  /** Epoch ms of the last use (`ContainerUsage`); missing: never used. Filled by the extras API, not by the engine. */
+  lastUsedAt?: number;
 }
 
 /**
@@ -369,7 +371,9 @@ export class Facet {
     color?: ContainerColor;
   }): Promise<Container> {
     await this.ready;
-    return this.containers.create(input);
+    const created = await this.containers.create(input);
+    this.events.emit({ type: "container-created", container: created });
+    return created;
   }
 
   /** A container under a given ID (the restore from leftover tab groups, `group-restore.ts`). */
@@ -379,7 +383,9 @@ export class Facet {
     color: ContainerColor;
   }): Promise<Container> {
     await this.ready;
-    return this.containers.createWithId(input);
+    const created = await this.containers.createWithId(input);
+    this.events.emit({ type: "container-created", container: created });
+    return created;
   }
 
   /**

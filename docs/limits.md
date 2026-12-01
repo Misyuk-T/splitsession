@@ -429,6 +429,20 @@ container's rules before it is replaced. Restore runs only with no container at 
 cookie jar, so the worst case is a few requests without cookies, or a cookie set by them landing in a jar that tabs restored
 just before may have started filling.
 
+**"Open link in container"** (the right-click menu on a link).
+- The new tab starts blank and is then navigated to the link, so the site gets **no `Referer`** (a link opened by Chrome itself
+  would send one). It has no opener either, for the same reason as the domain-rule moves above.
+- The menu is built from the containers when the worker starts and whenever one is created, renamed or deleted. It is always
+  **A–Z** (a context menu cannot be reordered by the user); the popup's order is the user's choice. A name with `&` is shown
+  with it (`&&` in the item title). Links to anything but `http(s)` do not get the menu, and clicks from incognito windows are
+  ignored (SplitSession does not handle incognito tabs).
+- A failure (for example the session-rule budget is full) is logged in Settings, Diagnostics; there is no other message.
+- Chrome's native menu cannot be opened by Playwright, so the e2e suite calls the menu's click handler with a made-up `info`
+  and `tab` (`e2e/context-menu.spec.ts`); that the menu shows and the click reaches the handler is checked by hand. The menu
+  building is unit-tested against a fake `contextMenus`.
+- "Recently used" in the popup is kept in memory and written at most every 30 seconds; a worker that is stopped inside that
+  wait can lose the last uses.
+
 **"New tab" in a container** opens Chrome's new tab page assigned to the container; an address typed into its omnibox is
 requested as the container.
 

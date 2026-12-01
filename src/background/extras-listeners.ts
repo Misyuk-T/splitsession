@@ -33,7 +33,18 @@ export function registerExtrasListeners(
     if ((change as { splitViewId?: number }).splitViewId !== undefined)
       extras.handleGroupsChanged();
   });
-  on(b.tabs.onActivated, (info) => extras.handleTabRefresh(info.tabId));
+  on(b.tabs.onActivated, (info) => {
+    extras.handleTabRefresh(info.tabId);
+    extras.handleTabActivated(info);
+  });
+  on(b.windows.onFocusChanged, (windowId) =>
+    extras.handleWindowFocus(windowId),
+  );
+  // The right-click menu on links ("Open link in container"); the extras' `ready` is awaited inside the handler.
+  on(
+    b.contextMenus.onClicked,
+    (info, tab) => void extras.handleMenuClick(info, tab),
+  );
   on(b.tabs.onAttached, (tabId) => {
     extras.handleTabAttached(tabId);
     extras.handleTabLayout();

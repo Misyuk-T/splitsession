@@ -6,6 +6,8 @@ export type FacetEvent =
   /** Also emitted when a tab is closed; the tab may already be gone. */
   | { type: "tab-unassigned"; tabId: number; containerId: ContainerId }
   | { type: "tab-replaced"; added: number; removed: number }
+  /** From `Facet.createContainer` and `Facet.restoreContainer`: every way a container is added goes through them. */
+  | { type: "container-created"; container: Container }
   | {
       type: "container-updated";
       container: Container;

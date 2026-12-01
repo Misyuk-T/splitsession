@@ -94,6 +94,29 @@ body:has(.fx-backdrop) {
   min-height: 32px;
   padding-left: 10px;
 }
+.popup__listtools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.popup__sort {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.popup__sortlabel {
+  font-size: var(--fx-text-secondary);
+  color: var(--fx-muted);
+}
+.popup__sort .fx-select-wrap {
+  width: 138px;
+}
+.popup__sort .fx-select {
+  min-height: 28px;
+  gap: 6px;
+  padding: 3px 8px;
+  font-size: var(--fx-text-secondary);
+}
 .popup__form,
 .popup__row--editing {
   padding: 10px;

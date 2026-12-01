@@ -5,6 +5,8 @@ import type { StorageAreaLike } from "../engine/storage/storage-area";
 import { BridgeConsentStore } from "./bridge/consent";
 import { hasNativeMessaging } from "./bridge/native-permission";
 import { type ActionApi, BadgeIndicator } from "./badges";
+import { ContainerUsage } from "./container-usage";
+import { ContextMenu, createMenuClickHandler } from "./context-menu";
 import { DomainRuleEngine } from "./domain-rule-engine";
 import type { FacetEvent } from "./events";
 import { ExemptionManager } from "./exemption-manager";
@@ -47,7 +49,15 @@ export class Extras {
   readonly mark: GroupMark;
   /** Remembers a container's tabs when its last tab closes (`saved-tabs-recorder.ts`). */
   readonly saved: SavedTabsRecorder;
+  /** "Open link in container" in the right-click menu of a link (`context-menu.ts`). */
+  readonly menu: ContextMenu;
+  /** When each container was last used, for the popup's "Recently used" order. */
+  readonly usage: ContainerUsage;
+  /** `contextMenus.onClicked`: registered at the top level in `extras-listeners.ts`. */
+  readonly handleMenuClick: ReturnType<typeof createMenuClickHandler>;
   private readonly reopener: TabReopener;
+  /** True once the worker has loaded: assignments before that are the restore of tabs after a browser start, not use. */
+  private started = false;
   ready!: Promise<void>;
 
   constructor(
@@ -64,6 +74,26 @@ export class Extras {
         ? this.bridgeConsent?.guard(() => hasNativeMessaging(b))
         : undefined,
     );
+    this.usage = new ContainerUsage(local, Date.now, (error) =>
+      facet.log("warn", "could not save last-used times", String(error)),
+    );
+    this.menu = new ContextMenu(
+      b.contextMenus as never,
+      b.runtime as never,
+      facet.log,
+    );
+    this.handleMenuClick = createMenuClickHandler({
+      ready: async () => {
+        await facet.ready;
+        await this.ready;
+      },
+      container: (id) => facet.containers.get(id),
+      open: (url, containerId, options) =>
+        facet.openInContainer(url, containerId, options),
+      markSite: (tabId, containerId, key) =>
+        this.exemptions.markSite(tabId, containerId, key),
+      log: facet.log,
+    });
     this.rules = new RuleStore(
       local,
       () => new Set(facet.containers.list().map((c) => c.id)),
@@ -222,7 +252,10 @@ export class Extras {
         this.exemptions.load(),
         this.groups.load(),
         this.rules.load(),
+        this.usage.load((id) => this.facet.containers.get(id) !== undefined),
       ]);
+      this.started = true;
+      void this.menu.rebuild(this.facet.containers.list());
       await this.saved.start();
       void this.groups.adoptExisting(); // groups Chrome kept through a restart; titles of earlier versions get the glyph
       const tabIds = [
@@ -287,6 +320,8 @@ export class Extras {
   private onFacetEvent(event: FacetEvent): void {
     switch (event.type) {
       case "tab-assigned":
+        // Not during the start: the restore of tabs after a browser start assigns many containers in a row.
+        if (this.started) this.usage.touch(event.containerId);
         void this.ready.then(() => {
           this.saved.tabAssigned(event.containerId);
           this.saved.layoutChanged();
@@ -315,7 +350,17 @@ export class Extras {
         );
         void this.ready.then(() => this.badges.apply(event.added));
         break;
+      case "container-created":
+        void this.ready.then(() =>
+          this.menu.rebuild(this.facet.containers.list()),
+        );
+        break;
       case "container-updated":
+        // Only the name is in the menu (a colour change does not touch it).
+        if (event.renamed)
+          void this.ready.then(() =>
+            this.menu.rebuild(this.facet.containers.list()),
+          );
         this.handleGroupsChanged();
         void this.ready.then(async () => {
           void this.groups.containerUpdated(event.container);
@@ -341,6 +386,10 @@ export class Extras {
         });
         break;
       case "container-deleted":
+        this.usage.drop(event.id);
+        void this.ready.then(() =>
+          this.menu.rebuild(this.facet.containers.list()),
+        );
         this.handleGroupsChanged();
         void this.ready.then(async () => {
           await this.groups.containerDeleted(event.id);
@@ -451,6 +500,33 @@ export class Extras {
     void this.ready.then(() =>
       this.engine.noteChildOfContainerTab(details.tabId, details.sourceTabId),
     );
+  }
+
+  /** `tabs.onActivated`: a container tab became the active tab; it counts as use when its window has the focus. */
+  handleTabActivated(info: { tabId: number; windowId: number }): void {
+    void this.facet.ready
+      .then(() => this.ready)
+      .then(async () => {
+        const containerId = this.facet.getTabContainer(info.tabId);
+        if (containerId === null) return;
+        const win = await this.b.windows.get(info.windowId).catch(() => null);
+        if (win?.focused) this.usage.touch(containerId);
+      });
+  }
+
+  /** `windows.onFocusChanged`: the active tab of the window that got the focus counts as used, if it is a container tab. */
+  handleWindowFocus(windowId: number): void {
+    if (windowId === this.b.windows.WINDOW_ID_NONE) return;
+    void this.facet.ready
+      .then(() => this.ready)
+      .then(async () => {
+        const [active] = await this.b.tabs
+          .query({ active: true, windowId })
+          .catch(() => []);
+        if (active?.id === undefined) return;
+        const containerId = this.facet.getTabContainer(active.id);
+        if (containerId !== null) this.usage.touch(containerId);
+      });
   }
 
   /** Re-applies the badge after navigation, which resets tab-specific action state. */

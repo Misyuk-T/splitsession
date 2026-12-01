@@ -2,12 +2,19 @@ import { useState } from "preact/hooks";
 import { browser } from "wxt/browser";
 
 import type { ContainerInfo } from "../../background/facet";
-import { CONTAINER_COLORS, type ContainerColor, isHttpUrl } from "../../core";
+import {
+  CONTAINER_COLORS,
+  type ContainerColor,
+  isHttpUrl,
+  sortContainers,
+  type SortMode,
+} from "../../core";
 import { facetApi } from "../../engine/api-client";
 import { BridgeRow } from "../components/BridgeCard";
 import { Button } from "../components/Button";
 import { ContainerForm } from "../components/ContainerForm";
 import { CopyNotice, useOtherCopies } from "../components/CopyNotice";
+import { Select } from "../components/Select";
 import { describeError, plural, tabsLabel } from "../format";
 import { IconPlus } from "../icons";
 import { useBridge } from "../useBridge";
@@ -21,6 +28,12 @@ import { RuleBudgetNotice } from "./RuleBudgetNotice";
 import { ThisTabRow } from "./ThisTabRow";
 import { usePopupData } from "./usePopupData";
 import { useStatus } from "./useStatus";
+
+const SORT_OPTIONS = [
+  { value: "created", label: "Created" },
+  { value: "name", label: "Name A–Z" },
+  { value: "recent", label: "Recently used" },
+] as const;
 
 type Mode =
   { kind: "idle" } | { kind: "create" } | { kind: "edit"; id: string };
@@ -37,6 +50,8 @@ export const Popup = () => {
     restore,
     groupOffer,
     ruleStats,
+    sortMode,
+    setSortMode,
     loadError,
     refresh,
   } = usePopupData();
@@ -292,18 +307,33 @@ export const Popup = () => {
           <h2 id="containers-title" class="popup__label">
             Containers
           </h2>
-          {mode.kind === "idle" && (
-            <Button
-              variant="ghost"
-              small
-              icon
-              aria-label="New container"
-              title="New container"
-              onClick={() => setMode({ kind: "create" })}
-            >
-              <IconPlus />
-            </Button>
-          )}
+          <div class="popup__listtools">
+            {containers.length >= 2 && (
+              <div class="popup__sort" data-testid="sort">
+                <span class="popup__sortlabel" aria-hidden="true">
+                  Sort
+                </span>
+                <Select
+                  label="Sort"
+                  value={sortMode}
+                  options={SORT_OPTIONS}
+                  onChange={(next) => void setSortMode(next as SortMode)}
+                />
+              </div>
+            )}
+            {mode.kind === "idle" && (
+              <Button
+                variant="ghost"
+                small
+                icon
+                aria-label="New container"
+                title="New container"
+                onClick={() => setMode({ kind: "create" })}
+              >
+                <IconPlus />
+              </Button>
+            )}
+          </div>
         </div>
 
         {groupOffer && containers.length === 0 && (
@@ -344,7 +374,7 @@ export const Popup = () => {
         )}
 
         <ul class="popup__rows" data-testid="container-list">
-          {containers.map((c) => (
+          {sortContainers(containers, sortMode).map((c) => (
             <ContainerRow
               key={c.id}
               container={c}

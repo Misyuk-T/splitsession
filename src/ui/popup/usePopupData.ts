@@ -3,7 +3,12 @@ import { browser } from "wxt/browser";
 
 import type { ContainerInfo } from "../../background/facet";
 import type { RestoreStatus } from "../../background/restore";
-import type { GroupRestoreOffer, Settings } from "../../core";
+import {
+  DEFAULT_SORT_MODE,
+  type GroupRestoreOffer,
+  type Settings,
+  type SortMode,
+} from "../../core";
 import { facetApi } from "../../engine/api-client";
 import type { RuleStats } from "../../engine/dnr/session-rules";
 import { describeError } from "../format";
@@ -34,10 +39,11 @@ export function usePopupData() {
   const [restore, setRestore] = useState<RestoreStatus | null>(null);
   const [groupOffer, setGroupOffer] = useState<GroupRestoreOffer | null>(null);
   const [ruleStats, setRuleStats] = useState<RuleStats | null>(null);
+  const [sortMode, setSortModeState] = useState<SortMode>(DEFAULT_SORT_MODE);
 
   const refresh = useCallback(async () => {
     try {
-      const [list, active, prefs, restoreStatus, offer, stats] =
+      const [list, active, prefs, restoreStatus, offer, stats, sort] =
         await Promise.all([
           facetApi.listContainers(),
           currentTab(),
@@ -45,8 +51,10 @@ export function usePopupData() {
           facetApi.getRestoreStatus(),
           facetApi.getGroupRestoreOffer(),
           facetApi.stats(),
+          facetApi.getSortMode(),
         ]);
       setContainers(list);
+      setSortModeState(sort);
       setRuleStats(stats);
       setGroupOffer(offer);
       setRestore(restoreStatus);
@@ -65,6 +73,16 @@ export function usePopupData() {
     void refresh();
   }, [refresh]);
 
+  /** Shows the new order at once; the choice is kept by the background (it survives closing the popup). */
+  const setSortMode = useCallback(async (mode: SortMode) => {
+    setSortModeState(mode);
+    try {
+      await facetApi.setSortMode(mode);
+    } catch (error) {
+      setLoadError(describeError(error));
+    }
+  }, []);
+
   return {
     containers,
     tab,
@@ -72,6 +90,8 @@ export function usePopupData() {
     restore,
     groupOffer,
     ruleStats,
+    sortMode,
+    setSortMode,
     loadError,
     refresh,
   };
