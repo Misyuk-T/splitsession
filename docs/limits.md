@@ -325,6 +325,12 @@ unpacked Full in one profile are warned about like any two copies). It also cann
 newly enabled copy within about ten seconds (a found copy is remembered for a minute). It never turns the other copy off:
 that is the person's call, in `chrome://extensions`.
 
+**Known conflicts with other extensions.** [Edge Translate](https://chromewebstore.google.com/detail/edge-translate/pljeedmkegkcfkgdicjnalbllhifnnnj)
+(reported in issue #3, Thorium on Windows): with it enabled, Microsoft sign-in (portal.azure.com) in a container tab
+stops at "cookies are disabled", while ordinary tabs work; disabling Edge Translate fixes it. The cause on its side is not
+known yet (most likely it touches `document.cookie` in container tabs). If a site works in an ordinary tab but not in a
+container, try again with other extensions turned off.
+
 **Tabs opened by the user** next to a container tab (Ctrl+T, bookmarks, omnibox) are plain tabs, as in Firefox.
 
 ## Interface, domain rules, tab groups and indicators (Stage C)
