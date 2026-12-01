@@ -237,6 +237,12 @@ Privacy: https://misyuk-t.github.io/splitsession/privacy
 ### Release note for this update (store "What's new" / GitHub Release)
 
 ```
+Version 0.2.2: right-click a link and choose "Open link in container" to open it in a new tab with the account of the container you pick. The popup can sort containers by creation, name or recent use. Also fixes a cookie issue that could break some sign-in pages in container tabs, and tidies Settings into foldable sections. The update adds the "contextMenus" permission, which shows no prompt.
+```
+
+Earlier (0.2.0):
+
+```
 Version 0.2.0 adds an optional local bridge for your own AI agent, off by default, to read and operate tabs using their container accounts. It requires a separately installed companion program; this store version has no debugger access or agent-supplied JavaScript. The update adds no required permissions or update prompts; Chrome's optional native-messaging permission is requested only when you enable the bridge.
 ```
 
