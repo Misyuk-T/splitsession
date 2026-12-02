@@ -351,6 +351,8 @@ test.describe("options page", () => {
     expect(JSON.parse(body).moreRules).toEqual([
       { domain: "*", action: "plain" },
     ]);
+    // The status line counts the "*" rule too.
+    await expect(page.getByTestId("transfer-status")).toContainText("2 rules");
 
     await facet.api("removeDomainRule", "*");
     await facet.api("removeDomainRule", "reddit.com");

@@ -301,6 +301,8 @@ export class Extras {
         });
         break;
       case "tab-unassigned":
+        // Synchronous, like tab-assigned: a tab taken out of every container is out of its parent's hands.
+        this.engine.noteTabAssigned(event.tabId, null);
         void this.ready.then(() => {
           this.saved.layoutChanged();
           void this.groups.tabUnassigned(event.tabId, event.containerId);

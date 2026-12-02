@@ -281,6 +281,42 @@ test.describe("domain rules", () => {
     );
   });
 
+  test('a popup taken out of containers during the grace period is judged by "*" at once', async ({
+    facet,
+  }) => {
+    const A = await facet.container("A");
+    const W = await facet.container("Work");
+    const pa = await facet.openIn(
+      A.name,
+      at("sso.localhost", "/sso/login?user=sso-alice"),
+    );
+    await expect(pa.locator("#user")).toHaveText("sso-alice");
+    await go(pa, at("a.localhost", "/popup-login"));
+    await facet.api("setDomainRule", {
+      domain: "*",
+      action: "always",
+      containerId: W.id,
+    });
+    const popupEvent = facet.ctx.waitForEvent("page");
+    await pa.click("#go");
+    const popup = await popupEvent;
+    const popupId = await facet.tabIdOf(popup);
+    // Only the inheritance of the parent's container is awaited, not the grace period: taking the tab out any earlier
+    // would be undone by the inheritance still pending.
+    await expect.poll(() => facet.api("getTabContainer", popupId)).toBe(A.id);
+    await facet.api("assignTab", popupId, null);
+    await go(popup, at("b.localhost", "/whoami"));
+    expect(
+      await facet.api("getTabContainer", await facet.tabIdOf(popup)),
+    ).toBeNull();
+    const moved = await followReplacement(facet, popup, () =>
+      go(popup, at("sso.localhost", "/whoami")),
+    );
+    expect(await facet.api("getTabContainer", await facet.tabIdOf(moved))).toBe(
+      W.id,
+    );
+  });
+
   test('the "*" rule leaves a popup of a container page alone after the grace period, a rule of the site does not', async ({
     facet,
   }) => {
