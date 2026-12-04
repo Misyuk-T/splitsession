@@ -4,6 +4,7 @@ import {
   ctrMarkerRef,
   decideRule,
   type DomainRule,
+  FALLBACK_DOMAIN,
   findRule,
   hasCtrMarker,
   isDomainRule,
@@ -127,6 +128,87 @@ describe("findRule / decideRule", () => {
     expect(decideRule({ domain: "x.com", action: "always" }, null)).toEqual({
       kind: "none",
     });
+  });
+});
+
+describe("the fallback rule", () => {
+  const rules: DomainRule[] = [
+    { domain: "github.com", action: "always", containerId: "work" },
+    { domain: FALLBACK_DOMAIN, action: "plain" },
+  ];
+
+  it("applies to sites without a rule of their own, and never to non-sites", () => {
+    expect(findRule(rules, "https://example.com/")?.domain).toBe("*");
+    expect(findRule(rules, "https://gist.github.com/")?.domain).toBe(
+      "github.com",
+    );
+    expect(findRule(rules, "chrome://settings")).toBeUndefined();
+  });
+
+  it("is optional: without it unruled sites have no rule", () => {
+    expect(findRule(rules.slice(0, 1), "https://example.com/")).toBeUndefined();
+  });
+
+  it("plain: moves a tab out of its container, leaves a plain tab alone", () => {
+    expect(decideRule(rules[1], "work")).toEqual({
+      kind: "move",
+      containerId: null,
+    });
+    expect(decideRule(rules[1], null)).toEqual({ kind: "none" });
+  });
+
+  it("always: moves into its container like any rule", () => {
+    const rule: DomainRule = {
+      domain: FALLBACK_DOMAIN,
+      action: "always",
+      containerId: "alma",
+    };
+    expect(decideRule(rule, "work")).toEqual({
+      kind: "move",
+      containerId: "alma",
+    });
+    expect(decideRule(rule, "alma")).toEqual({ kind: "none" });
+  });
+
+  it("is validated: the fallback takes always or plain, never ask; a site takes plain too", () => {
+    const known = new Set(["alma"]);
+    expect(validateRule({ domain: " * ", action: "plain" }, known)).toEqual({
+      ok: true,
+      rule: { domain: "*", action: "plain" },
+    });
+    expect(
+      validateRule(
+        { domain: "*", action: "always", containerId: "alma" },
+        known,
+      ).ok,
+    ).toBe(true);
+    expect(validateRule({ domain: "*", action: "ask" }, known).ok).toBe(false);
+    expect(validateRule({ domain: "a.com", action: "plain" }, known)).toEqual({
+      ok: true,
+      rule: { domain: "a.com", action: "plain" },
+    });
+  });
+
+  it("stays last in the list and survives pruning", () => {
+    let list: DomainRule[] = [];
+    list = upsertRule(list, { domain: "*", action: "plain" });
+    list = upsertRule(list, { domain: "b.com", action: "ask" });
+    list = upsertRule(list, { domain: "a.com", action: "ask" });
+    expect(list.map((r) => r.domain)).toEqual(["a.com", "b.com", "*"]);
+    expect(pruneRules(list, new Set()).map((r) => r.domain)).toEqual([
+      "a.com",
+      "b.com",
+      "*",
+    ]);
+  });
+
+  it("isDomainRule accepts the stored shapes only", () => {
+    expect(isDomainRule({ domain: "*", action: "plain" })).toBe(true);
+    expect(isDomainRule({ domain: "*", action: "ask" })).toBe(false);
+    expect(isDomainRule({ domain: "a.com", action: "plain" })).toBe(true);
+    expect(
+      isDomainRule({ domain: "*", action: "plain", containerId: "x" }),
+    ).toBe(false);
   });
 });
 

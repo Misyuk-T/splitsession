@@ -4,6 +4,7 @@ import {
   type DomainRule,
   findRule,
   hasCtrMarker,
+  isFallbackRule,
   isHttpUrl,
   ruleKeyOf,
 } from "../core";
@@ -25,13 +26,13 @@ export interface RuleEngineDeps {
    */
   markerContainer(details: NavigationDetails): Promise<ContainerId | null>;
   /**
-   * Moves the tab into the container by opening `url` in a FRESH tab at the same place (no `window.opener`, no
-   * document another context could script) and closing the old one. `onCreated` runs with the new tab's ID once it is
+   * Moves the tab into the container (null: out of its container) by opening `url` in a FRESH tab at the same place
+   * (no `window.opener`, no document another context could script) and closing the old one. `onCreated` runs with the new tab's ID once it is
    * in the container and before it navigates. Resolves with the new tab's ID.
    */
   replaceTab(
     tabId: number,
-    containerId: ContainerId,
+    containerId: ContainerId | null,
     url: string,
     onCreated: (newTabId: number) => void,
   ): Promise<number>;
@@ -83,6 +84,15 @@ export class DomainRuleEngine {
       this.children.set(child, { container, at: this.now() });
   }
 
+  /**
+   * A tab was placed in `containerId` (null: out of every container). A child placed anywhere but its parent's
+   * container has left its parent's hands for good, also when it comes back before it navigates.
+   */
+  noteTabAssigned(tabId: number, containerId: ContainerId | null): void {
+    const child = this.children.get(tabId);
+    if (child && containerId !== child.container) this.children.delete(tabId);
+  }
+
   forgetTab(tabId: number): void {
     this.actions.delete(tabId);
     this.children.delete(tabId);
@@ -114,18 +124,24 @@ export class DomainRuleEngine {
 
     const current = this.deps.containerOf(tabId);
     const child = this.children.get(tabId);
+    // A tab opened by a container page is its parent's business for its first moments (OAuth popups!): while it is
+    // being assigned the parent's container (the registry already says so before the placement event fires) and
+    // while it keeps it, it is not judged. Moved elsewhere in the meantime, it is a tab like any other.
+    const inParentsContainer =
+      child !== undefined && current === child.container;
     if (child) {
-      if (this.now() - child.at > CHILD_GRACE_MS) this.children.delete(tabId);
-      // A tab opened by a container page is its parent's business for its first moments (OAuth popups!): while it is
-      // being assigned the parent's container (the registry already says so before the placement event fires) and
-      // while it keeps it, it is not judged. Moved elsewhere in the meantime, it is a tab like any other.
-      else if (current === null || current === child.container)
-        return "skipped";
+      const age = this.now() - child.at;
+      if (age <= CHILD_GRACE_MS) {
+        if (current === null || inParentsContainer) return "skipped";
+      } else if (!inParentsContainer) this.children.delete(tabId);
     }
 
     const exempt = this.exemptions.check(tabId, current, site);
     const rule = findRule(this.deps.rules(), url);
     if (!rule || exempt) return "skipped";
+    // The fallback rule leaves such a tab alone for as long as it stays in its parent's container: a login in a popup
+    // takes longer than the grace period, and replacing the popup would cut its `window.opener`.
+    if (inParentsContainer && isFallbackRule(rule)) return "skipped";
     const decision = decideRule(rule, current);
     if (decision.kind === "none") return "skipped";
     if (!this.allowAction(tabId)) {
@@ -145,7 +161,7 @@ export class DomainRuleEngine {
 
     this.deps.log(
       "info",
-      `domain rule: ${site} -> ${decision.containerId} in tab ${tabId}`,
+      `domain rule: ${site} -> ${decision.containerId ?? "no container"} in tab ${tabId}`,
     );
     const history = this.actions.get(tabId) ?? [];
     await this.deps.replaceTab(tabId, decision.containerId, url, (newTabId) => {

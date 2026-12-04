@@ -1,8 +1,11 @@
 import {
+  compareRules,
   type ContainerId,
   DOMAIN_RULES_KEY,
   type DomainRule,
+  isBasicRule,
   isDomainRule,
+  MORE_RULES_KEY,
   pruneRules,
   upsertRule,
   validateRule,
@@ -23,11 +26,13 @@ export class RuleStore {
   ) {}
 
   async load(): Promise<void> {
-    const stored = (await this.area.get(DOMAIN_RULES_KEY))[DOMAIN_RULES_KEY];
-    const list = Array.isArray(stored) ? stored.filter(isDomainRule) : [];
-    this.rules = pruneRules(list, this.knownContainers()).sort((a, b) =>
-      a.domain.localeCompare(b.domain),
-    );
+    const stored = await this.area.get([DOMAIN_RULES_KEY, MORE_RULES_KEY]);
+    // A downgrade can leave a rule in `domainRulesMore` for a site the older build then gave a rule in `domainRules`:
+    // the latter is the newer word, so it replaces the former.
+    const list = [stored[MORE_RULES_KEY], stored[DOMAIN_RULES_KEY]]
+      .flatMap((part) => (Array.isArray(part) ? part.filter(isDomainRule) : []))
+      .reduce<DomainRule[]>((all, rule) => upsertRule(all, rule), []);
+    this.rules = pruneRules(list, this.knownContainers()).sort(compareRules);
   }
 
   list(): DomainRule[] {
@@ -91,8 +96,13 @@ export class RuleStore {
 
   private persist(): Promise<void> {
     const snapshot = this.rules.map((r) => ({ ...r }));
+    // Older builds read `domainRules` only: the rules they cannot handle live under their own key.
+    const items = {
+      [DOMAIN_RULES_KEY]: snapshot.filter(isBasicRule),
+      [MORE_RULES_KEY]: snapshot.filter((r) => !isBasicRule(r)),
+    };
     this.writing = this.writing
-      .then(() => this.area.set({ [DOMAIN_RULES_KEY]: snapshot }))
+      .then(() => this.area.set(items))
       .catch(() => {});
     return this.writing;
   }

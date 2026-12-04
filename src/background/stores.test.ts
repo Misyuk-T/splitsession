@@ -158,6 +158,44 @@ describe("RuleStore", () => {
     expect(area.data.get("domainRules")).toEqual(store.list());
   });
 
+  it("keeps the rules older builds cannot read under a key of their own", async () => {
+    const { area, store } = make();
+    await store.set({ domain: "a.com", action: "ask" });
+    await store.set({ domain: "bank.com", action: "plain" });
+    await store.set({ domain: "*", action: "always", containerId: "work" });
+    expect(area.data.get("domainRules")).toEqual([
+      { domain: "a.com", action: "ask" },
+    ]);
+    expect(area.data.get("domainRulesMore")).toEqual([
+      { domain: "bank.com", action: "plain" },
+      { domain: "*", action: "always", containerId: "work" },
+    ]);
+    const reloaded = new RuleStore(area, () => known);
+    await reloaded.load();
+    expect(reloaded.list().map((r) => r.domain)).toEqual([
+      "a.com",
+      "bank.com",
+      "*",
+    ]);
+  });
+
+  it("loads one rule per site when a downgrade left both keys with the same site: domainRules wins", async () => {
+    const area = new MemoryStorageArea();
+    await area.set({
+      domainRules: [{ domain: "bank.com", action: "ask" }],
+      domainRulesMore: [
+        { domain: "bank.com", action: "plain" },
+        { domain: "*", action: "plain" },
+      ],
+    });
+    const store = new RuleStore(area, () => known);
+    await store.load();
+    expect(store.list()).toEqual([
+      { domain: "bank.com", action: "ask" },
+      { domain: "*", action: "plain" },
+    ]);
+  });
+
   it("refuses invalid rules without changing anything", async () => {
     const { store } = make();
     await expect(

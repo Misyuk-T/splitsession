@@ -4,7 +4,9 @@ import type { ContainerInfo } from "../../background/facet";
 import {
   CONTAINER_HEX,
   type DomainRule,
+  FALLBACK_DOMAIN,
   normalizeRuleDomain,
+  type RuleAction,
 } from "../../core";
 import { facetApi } from "../../engine/api-client";
 import { Button, Dot } from "../components/Button";
@@ -18,6 +20,12 @@ import { Accordion, type SectionState } from "./Accordion";
 const ACTIONS = [
   { value: "always", label: "Always open in a container" },
   { value: "ask", label: "Ask me every time" },
+  { value: "plain", label: "Open outside containers" },
+];
+/** The rule for all other sites has no "ask"; it can open outside containers instead. */
+const FALLBACK_ACTIONS = [
+  { value: "always", label: "Always open in a container" },
+  { value: "plain", label: "Open outside containers" },
 ];
 
 export const RulesSection = ({
@@ -29,7 +37,7 @@ export const RulesSection = ({
 }) => {
   const [rules, setRules] = useState<DomainRule[] | null>(null);
   const [site, setSite] = useState("");
-  const [action, setAction] = useState<"always" | "ask">("always");
+  const [chosenAction, setAction] = useState<RuleAction>("always");
   const [containerId, setContainerId] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -42,7 +50,14 @@ export const RulesSection = ({
   }, []);
 
   const list = containers ?? [];
-  const checked = normalizeRuleDomain(site);
+  const fallback = site.trim() === FALLBACK_DOMAIN;
+  const actions = fallback ? FALLBACK_ACTIONS : ACTIONS;
+  const action = actions.some((a) => a.value === chosenAction)
+    ? chosenAction
+    : "always";
+  const checked = fallback
+    ? ({ ok: true, domain: FALLBACK_DOMAIN } as const)
+    : normalizeRuleDomain(site);
   const existing = checked.ok
     ? rules?.find((r) => r.domain === checked.domain)
     : undefined;
@@ -54,8 +69,10 @@ export const RulesSection = ({
   const siteHint = checked.ok
     ? existing
       ? `This replaces the existing rule for ${checked.domain}.`
-      : `Applies to ${checked.domain} and all its subdomains.`
-    : "For example github.com or reddit.com.";
+      : fallback
+        ? "Applies to every site that has no rule of its own."
+        : `Applies to ${checked.domain} and all its subdomains.`
+    : "For example github.com or reddit.com, or * for all other sites.";
 
   const submit = async () => {
     setTouched(true);
@@ -66,7 +83,7 @@ export const RulesSection = ({
     try {
       const rule: DomainRule = needsContainer
         ? { domain: checked.domain, action: "always", containerId: chosen!.id }
-        : { domain: checked.domain, action: "ask" };
+        : { domain: checked.domain, action: action as "ask" | "plain" };
       await facetApi.setDomainRule(rule);
       await load();
       setNote(`Rule saved for ${checked.domain}.`);
@@ -111,9 +128,11 @@ export const RulesSection = ({
         <More id="more-rules" about="domain rules">
           <p>
             With “always open in”, a tab that goes to the site moves into that
-            container; with “ask”, you choose each time. A tab that moves has
-            already sent its first request from where it was, so that one
-            request is not isolated.
+            container; with “ask”, you choose each time. The rule for “*”
+            applies to every site that has no rule of its own, and can open it
+            in a container or outside containers. A tab that moves has already
+            sent its first request from where it was, so that one request is not
+            isolated.
           </p>
         </More>
       </div>
@@ -149,8 +168,8 @@ export const RulesSection = ({
             <Select
               label="What to do"
               value={action}
-              options={ACTIONS}
-              onChange={(v) => setAction(v as "always" | "ask")}
+              options={actions}
+              onChange={(v) => setAction(v as RuleAction)}
             />
           </div>
           {needsContainer && (
@@ -205,10 +224,16 @@ export const RulesSection = ({
                 : undefined;
             return (
               <li key={rule.domain} class="opt-rule" data-testid="rule-row">
-                <strong class="opt-rule__domain">{rule.domain}</strong>
+                <strong class="opt-rule__domain">
+                  {rule.domain === FALLBACK_DOMAIN
+                    ? "All other sites"
+                    : rule.domain}
+                </strong>
                 <span class="opt-rule__action">
                   {rule.action === "ask" ? (
                     "Ask every time"
+                  ) : rule.action === "plain" ? (
+                    "Open outside containers"
                   ) : (
                     <>
                       Always open in{" "}

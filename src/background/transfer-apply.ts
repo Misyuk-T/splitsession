@@ -110,8 +110,8 @@ export async function importData(
 
   for (const rule of file.rules) {
     const mapped: DomainRule =
-      rule.action === "ask"
-        ? { domain: rule.domain, action: "ask" }
+      rule.action === "ask" || rule.action === "plain"
+        ? { domain: rule.domain, action: rule.action }
         : {
             domain: rule.domain,
             action: "always",

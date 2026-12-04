@@ -48,7 +48,7 @@ export const TransferBody = ({ onChanged }: { onChanged(): void }) => {
       link.remove();
       setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
       setNote(
-        `Exported ${plural(file.containers.length, "container")} and ${plural(file.rules.length, "rule")}${includeJars ? ", with cookies" : ""}${includeTabs ? `, with ${plural(tabCount, "tab")}` : ""}.`,
+        `Exported ${plural(file.containers.length, "container")} and ${plural(file.rules.length + (file.moreRules?.length ?? 0), "rule")}${includeJars ? ", with cookies" : ""}${includeTabs ? `, with ${plural(tabCount, "tab")}` : ""}.`,
       );
     } catch (e) {
       setProblem(describeError(e));

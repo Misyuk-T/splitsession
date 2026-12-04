@@ -329,6 +329,7 @@ export class Extras {
         // Synchronous: this placement exempts the tab's next navigation from domain rules, and that navigation may
         // follow immediately.
         this.exemptions.markPlacement(event.tabId, event.containerId);
+        this.engine.noteTabAssigned(event.tabId, event.containerId);
         void this.ready.then(() => {
           void this.groups.tabAssigned(event.tabId, event.containerId);
           void this.badges.apply(event.tabId);
@@ -336,6 +337,8 @@ export class Extras {
         });
         break;
       case "tab-unassigned":
+        // Synchronous, like tab-assigned: a tab taken out of every container is out of its parent's hands.
+        this.engine.noteTabAssigned(event.tabId, null);
         void this.ready.then(() => {
           this.saved.layoutChanged();
           void this.groups.tabUnassigned(event.tabId, event.containerId);
