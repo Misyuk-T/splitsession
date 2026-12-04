@@ -237,7 +237,7 @@ Privacy: https://misyuk-t.github.io/splitsession/privacy
 ### Release note for this update (store "What's new" / GitHub Release)
 
 ```
-Version 0.2.2: right-click a link and choose "Open link in container" to open it in a new tab with the account of the container you pick. The popup can sort containers by creation, name or recent use. Also fixes a cookie issue that could break some sign-in pages in container tabs, and tidies Settings into foldable sections. The update adds the "contextMenus" permission, which shows no prompt.
+Version 0.2.3: right-click a link and choose "Open link in container" to open it in a new tab with the account of the container you pick. The popup can sort containers by creation, name or recent use. Domain rules gain an optional "*" rule for every site without a rule of its own, and a site can be kept outside containers. Also fixes a cookie issue that could break some sign-in pages in container tabs, and tidies Settings into foldable sections. The update adds the "contextMenus" permission, which shows no prompt.
 ```
 
 Earlier (0.2.0):
