@@ -112,8 +112,6 @@ export class DomainRuleEngine {
       !isHttpUrl(url)
     )
       return "skipped";
-    // The tab is already being moved: a second navigation of the same old document must not move it again (two tabs).
-    if (this.moving.has(tabId)) return "skipped";
     const site = ruleKeyOf(url);
     if (site === null) return "skipped";
 
@@ -126,6 +124,11 @@ export class DomainRuleEngine {
         return "skipped";
       }
     }
+
+    // The tab is already being moved: a second navigation of the same old document must not move it again (two tabs).
+    // Checked after the marker's `await` (nothing awaits between here and `moving.add`). Any other navigation of the tab is
+    // skipped too: the old tab is closed once the move is over.
+    if (this.moving.has(tabId)) return "skipped";
 
     const current = this.deps.containerOf(tabId);
     const child = this.children.get(tabId);

@@ -376,6 +376,19 @@ describe("DomainRuleEngine", () => {
     expect(await nav(1, "https://github.com/y")).toBe("moved");
   });
 
+  it("a marker SplitSession ignores does not let a second navigation through while the tab is being moved", async () => {
+    const { nav, events, hold } = setup([always]);
+    let release!: () => void;
+    hold.until = new Promise((r) => (release = r));
+    // Both events wait for the marker check before either has started the move.
+    const first = nav(1, "https://github.com/search?q=x#ctr=nope");
+    const second = nav(1, "https://github.com/search?q=x#ctr=nope");
+    expect(await second).toBe("skipped");
+    release();
+    expect(await first).toBe("moved");
+    expect(events).toHaveLength(1);
+  });
+
   it("stops after a few actions on one tab (loop guard of last resort)", async () => {
     const { nav, events, tabs } = setup([ask]);
     const results: string[] = [];
