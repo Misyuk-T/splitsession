@@ -53,11 +53,11 @@ test.describe("a duplicated container tab", () => {
       };
     }, tabId);
     // Like the UI's "Duplicate": in the original's group, the original as opener, created with its address.
-    expect(dup).toMatchObject({
-      groupId,
-      opener: tabId,
-      pendingUrl: at("a.localhost", "/private?t=orig"),
-    });
+    expect(dup).toMatchObject({ groupId, opener: tabId });
+    // `pendingUrl` is gone once the copy has committed before Chrome reports the tab (the guard reads `pendingUrl || url`).
+    expect(dup.pendingUrl || dup.url).toBe(
+      at("a.localhost", "/private?t=orig"),
+    );
 
     // Whichever tab ends up next to the original is the duplicate (reopened: another ID than `dup.id`).
     await expect

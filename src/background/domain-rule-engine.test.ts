@@ -11,6 +11,7 @@ function setup(rules: DomainRule[]) {
   const events: string[] = [];
   const exemptions = new ExemptionManager(new MemoryStorageArea());
   let clock = 1_000;
+  const hold: { until: Promise<void> | null } = { until: null };
   const engine = new DomainRuleEngine(exemptions, {
     rules: () => rules,
     containerOf: (tabId) => tabs.get(tabId) ?? null,
@@ -20,6 +21,7 @@ function setup(rules: DomainRule[]) {
     // then the navigation; the old tab is closed.
     replaceTab: async (tabId, containerId, url, onCreated) => {
       const fresh = nextTabId++;
+      await hold.until;
       events.push(`replace ${tabId} -> ${fresh} ${containerId} ${url}`);
       tabs.delete(tabId);
       tabs.set(fresh, containerId);
@@ -43,6 +45,7 @@ function setup(rules: DomainRule[]) {
     events,
     exemptions,
     engine,
+    hold,
     nav,
     tick: (ms: number) => (clock += ms),
   };
@@ -353,6 +356,37 @@ describe("DomainRuleEngine", () => {
     ).toBe("skipped");
     expect(await nav(-1, "https://github.com/")).toBe("skipped");
     expect(events).toEqual([]);
+  });
+
+  it("a second navigation of a tab that is being moved does not move it again", async () => {
+    const { nav, events, hold } = setup([always]);
+    let release!: () => void;
+    hold.until = new Promise((r) => (release = r));
+    // An omnibox search navigates the same tab twice before the first move has finished.
+    const first = nav(1, "https://github.com/search?q=x");
+    const second = nav(1, "https://github.com/search?q=x");
+    expect(await second).toBe("skipped");
+    release();
+    expect(await first).toBe("moved");
+    expect(events).toEqual([
+      "replace 1 -> 100 work https://github.com/search?q=x",
+    ]);
+    // Once the move is over the tab is judged again.
+    hold.until = null;
+    expect(await nav(1, "https://github.com/y")).toBe("moved");
+  });
+
+  it("a marker SplitSession ignores does not let a second navigation through while the tab is being moved", async () => {
+    const { nav, events, hold } = setup([always]);
+    let release!: () => void;
+    hold.until = new Promise((r) => (release = r));
+    // Both events wait for the marker check before either has started the move.
+    const first = nav(1, "https://github.com/search?q=x#ctr=nope");
+    const second = nav(1, "https://github.com/search?q=x#ctr=nope");
+    expect(await second).toBe("skipped");
+    release();
+    expect(await first).toBe("moved");
+    expect(events).toHaveLength(1);
   });
 
   it("stops after a few actions on one tab (loop guard of last resort)", async () => {

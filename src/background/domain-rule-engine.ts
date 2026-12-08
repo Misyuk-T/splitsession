@@ -63,6 +63,8 @@ export interface NavigationDetails {
  */
 export class DomainRuleEngine {
   private readonly actions = new Map<number, number[]>();
+  /** Tabs whose move or choose-page redirect is under way: the old document can start another navigation meanwhile (an omnibox search does). */
+  private readonly moving = new Set<number>();
   private readonly children = new Map<
     number,
     { container: ContainerId; at: number }
@@ -96,6 +98,7 @@ export class DomainRuleEngine {
   forgetTab(tabId: number): void {
     this.actions.delete(tabId);
     this.children.delete(tabId);
+    this.moving.delete(tabId);
   }
 
   async handleBeforeNavigate(
@@ -121,6 +124,11 @@ export class DomainRuleEngine {
         return "skipped";
       }
     }
+
+    // The tab is already being moved: a second navigation of the same old document must not move it again (two tabs).
+    // Checked after the marker's `await` (nothing awaits between here and `moving.add`). Any other navigation of the tab is
+    // skipped too: the old tab is closed once the move is over.
+    if (this.moving.has(tabId)) return "skipped";
 
     const current = this.deps.containerOf(tabId);
     const child = this.children.get(tabId);
@@ -155,7 +163,12 @@ export class DomainRuleEngine {
 
     if (decision.kind === "ask") {
       this.deps.log("info", `domain rule: ask for ${site} in tab ${tabId}`);
-      await this.deps.navigate(tabId, this.deps.chooseUrl(url, tabId));
+      this.moving.add(tabId);
+      try {
+        await this.deps.navigate(tabId, this.deps.chooseUrl(url, tabId));
+      } finally {
+        this.moving.delete(tabId);
+      }
       return "asked";
     }
 
@@ -164,12 +177,22 @@ export class DomainRuleEngine {
       `domain rule: ${site} -> ${decision.containerId ?? "no container"} in tab ${tabId}`,
     );
     const history = this.actions.get(tabId) ?? [];
-    await this.deps.replaceTab(tabId, decision.containerId, url, (newTabId) => {
-      // The repeated navigation is the placement's own: it must not be judged again. The new tab carries the old
-      // one's action history, or a chain of client-side redirects between ruled sites would never meet the limit.
-      this.exemptions.markSite(newTabId, decision.containerId, site);
-      this.actions.set(newTabId, [...history]);
-    });
+    this.moving.add(tabId);
+    try {
+      await this.deps.replaceTab(
+        tabId,
+        decision.containerId,
+        url,
+        (newTabId) => {
+          // The repeated navigation is the placement's own: it must not be judged again. The new tab carries the old
+          // one's action history, or a chain of client-side redirects between ruled sites would never meet the limit.
+          this.exemptions.markSite(newTabId, decision.containerId, site);
+          this.actions.set(newTabId, [...history]);
+        },
+      );
+    } finally {
+      this.moving.delete(tabId);
+    }
     return "moved";
   }
 
