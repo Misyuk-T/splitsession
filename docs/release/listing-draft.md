@@ -227,7 +227,7 @@ Some sign-in flows may fail. Start Google sign-in from the site inside its conta
 PERMISSIONS
 All-site access lets SplitSession separate cookies and storage wherever you use containers. Other permissions manage tabs, groups, site rules and restore, store your setup locally and remove service workers for isolation.
 
-Version 0.2.0 adds no required permissions and causes no update permission prompt. "Communicate with cooperating native applications" is requested only when you enable the optional bridge.
+Version 0.2.3 adds the "contextMenus" permission for "Open link in container"; it causes no update prompt. "Communicate with cooperating native applications" is requested only when you enable the optional bridge.
 
 Free and open source (MIT).
 Source and documented limits: https://github.com/Misyuk-T/splitsession
