@@ -496,12 +496,40 @@ export class Extras {
     }
   }
 
+  /** `webNavigation.onCommitted` of a main frame that a server redirect led to: the redirect's target is judged like a navigation. */
+  async handleServerRedirect(details: {
+    tabId: number;
+    frameId: number;
+    url: string;
+    documentLifecycle?: string;
+    timeStamp?: number;
+  }): Promise<void> {
+    if (details.frameId !== 0) return;
+    await this.facet.ready;
+    await this.ready;
+    try {
+      await this.engine.handleServerRedirect(details);
+    } catch (error) {
+      this.facet.log("error", "domain rule failed", String(error));
+    }
+  }
+
   handleCreatedNavigationTarget(details: {
     sourceTabId: number;
     tabId: number;
   }): void {
+    // Known at once, so the first navigation of the tab can wait for it: a link's tab is judged like any other, a popup is not.
+    const popup = this.b.tabs
+      .get(details.tabId)
+      .then((tab) => this.b.windows.get(tab.windowId))
+      .then((win) => win.type === "popup")
+      .catch(() => true);
     void this.ready.then(() =>
-      this.engine.noteChildOfContainerTab(details.tabId, details.sourceTabId),
+      this.engine.noteChildOfContainerTab(
+        details.tabId,
+        details.sourceTabId,
+        popup,
+      ),
     );
   }
 

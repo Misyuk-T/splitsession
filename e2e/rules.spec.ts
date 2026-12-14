@@ -353,7 +353,7 @@ test.describe("domain rules", () => {
     );
   });
 
-  test("a tab opened by a container page that the shim did not intercept keeps its parent container, whatever the rules say", async ({
+  test("a tab opened by a link of a container page is judged like any other: the rule of the site it goes to applies", async ({
     facet,
   }) => {
     const A = await facet.container("A");
@@ -368,16 +368,56 @@ test.describe("domain rules", () => {
       action: "always",
       containerId: W.id,
     });
-    const opened = facet.ctx.waitForEvent("page");
-    await parent.click("#submit"); // <form target=_blank>: SplitSession's own fallback inheritance races the rule engine
-    const child = await opened;
-    await expect(child.locator("#user")).toHaveText("former");
-    expect(await facet.api("getTabContainer", await facet.tabIdOf(child))).toBe(
-      A.id,
-    );
+    await parent.click("#submit"); // <form target=_blank>: a link's tab, not a popup window
+    // The tab the form opened is replaced by a fresh one in the rule's container.
+    await expect
+      .poll(
+        async () => {
+          for (const page of facet.ctx.pages()) {
+            if (page === parent || page.isClosed()) continue;
+            if (!page.url().includes("/whoami")) continue;
+            facet.adopt(page);
+            return facet.api("getTabContainer", await facet.tabIdOf(page));
+          }
+          return null;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(W.id);
     expect(
       await facet.api("getTabContainer", await facet.tabIdOf(parent)),
     ).toBe(A.id);
+  });
+
+  test("a server redirect of a container tab to a ruled site is judged: the tab moves into the rule's container", async ({
+    facet,
+  }) => {
+    const W = await facet.container("Work");
+    const login = await facet.openIn(
+      W.name,
+      at("cdn.localhost", "/login?user=ruled"),
+    );
+    await expect(login.locator("#user")).toHaveText("ruled");
+    await facet.api("setDomainRule", {
+      domain: "cdn.localhost",
+      action: "always",
+      containerId: W.id,
+    });
+    const A = await facet.container("A");
+    const original = await facet.openIn(A.name, at("b.localhost", "/whoami"));
+    const page = await followReplacement(facet, original, () =>
+      go(
+        original,
+        at(
+          "a.localhost",
+          `/bounce?to=${encodeURIComponent(at("cdn.localhost", "/whoami"))}`,
+        ),
+      ),
+    );
+    await expect(page.locator("#user")).toHaveText("ruled");
+    expect(await facet.api("getTabContainer", await facet.tabIdOf(page))).toBe(
+      W.id,
+    );
   });
 
   test('"ask": the choose page opens; choosing and remembering turns it into an "always" rule', async ({
