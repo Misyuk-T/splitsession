@@ -24,6 +24,7 @@ export const ContainerRow = ({
   onCancelEdit,
   onSave,
   onForgetSaved,
+  onClearCookies,
 }: {
   container: ContainerInfo;
   editing: boolean;
@@ -41,6 +42,8 @@ export const ContainerRow = ({
   onSave(value: { name: string; color: ContainerColor }): Promise<void>;
   /** Forget the saved tabs (offered in the edit form while the container has some). */
   onForgetSaved(): void;
+  /** Ask to forget the container's cookies (offered in the edit form). */
+  onClearCookies(): void;
 }) => {
   // No open tab and some saved: a click brings them back.
   const reopening = c.tabCount === 0 && c.savedCount > 0;
@@ -53,6 +56,17 @@ export const ContainerRow = ({
         onCancel={onCancelEdit}
         onSubmit={onSave}
       />
+      <div class="popup__forget">
+        <span class="fx-secondary">Signed-in sessions of this container.</span>
+        <Button
+          small
+          data-testid="clear-cookies"
+          aria-label={`Clear the cookies of ${c.name}`}
+          onClick={onClearCookies}
+        >
+          Clear cookies
+        </Button>
+      </div>
       {c.savedCount > 0 && (
         <div class="popup__forget">
           <span class="fx-secondary">
