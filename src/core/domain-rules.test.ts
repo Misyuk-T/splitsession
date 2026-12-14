@@ -327,3 +327,36 @@ describe("address helpers", () => {
     expect(parseChooseParams("?tab=-3")).toEqual({ url: null, tab: null });
   });
 });
+
+describe("the single sign-on flag", () => {
+  const known = new Set(["apple"]);
+  const sso = {
+    domain: "id.apple.com",
+    action: "always",
+    containerId: "apple",
+    sso: "keep",
+  };
+
+  it("is kept on an always rule, reduced to its site, and dropped when false", () => {
+    expect(validateRule(sso, known)).toEqual({
+      ok: true,
+      rule: { ...sso, domain: "apple.com" },
+    });
+    const off = validateRule({ ...sso, sso: false }, known);
+    expect(off).toMatchObject({ ok: true });
+    expect(off.ok && "sso" in off.rule).toBe(false);
+  });
+
+  it("is refused on rules that open nothing in a container, and on the fallback rule", () => {
+    expect(validateRule({ ...sso, action: "ask" }, known).ok).toBe(false);
+    expect(validateRule({ ...sso, action: "plain" }, known).ok).toBe(false);
+    expect(validateRule({ ...sso, domain: "*" }, known).ok).toBe(false);
+    expect(validateRule({ ...sso, sso: "yes" }, known).ok).toBe(false);
+  });
+
+  it("is read from storage, but not for the fallback rule", () => {
+    expect(isDomainRule({ ...sso })).toBe(true);
+    expect(isDomainRule({ ...sso, domain: "*" })).toBe(false);
+    expect(isDomainRule({ ...sso, sso: false })).toBe(false);
+  });
+});

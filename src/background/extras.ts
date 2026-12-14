@@ -16,6 +16,7 @@ import { GroupMark, OUTSIDE_GROUP_MESSAGE } from "./group-mark";
 import { RuleStore } from "./rule-store";
 import { SavedTabsRecorder, type SeenTab } from "./saved-tabs-recorder";
 import { SettingsStore } from "./settings-store";
+import { SsoSessions } from "./sso-sessions";
 import {
   TabGroupProjection,
   type TabGroupsLike,
@@ -31,6 +32,9 @@ export const GROUP_SWEEP_ALARM = "splitsession-group-sweep";
 /** The sweep after the worker starts waits this long, so the tabs Chrome restores and the restore's decisions come first. */
 const START_SWEEP_DELAY_MS = 1_500;
 
+/** `chrome.storage.local` key: sign-in sessions that may still hold a provider's cookies (see `SsoSessions`). */
+const SSO_DIRTY_KEY = "ssoDirty";
+
 /**
  * Stage C: everything around the isolation engine that users see: settings, domain rules, tab-group projection and
  * toolbar badges. It listens to `facet.events` and to the extension events registered in `extras-listeners.ts`; the
@@ -41,6 +45,7 @@ export class Extras {
   /** Full only: the user's consent to the agent bridge, which gates the `agentBridge` setting. */
   readonly bridgeConsent: BridgeConsentStore | null;
   readonly rules: RuleStore;
+  private readonly sso: SsoSessions;
   readonly exemptions: ExemptionManager;
   readonly groups: TabGroupProjection;
   readonly badges: BadgeIndicator;
@@ -99,6 +104,32 @@ export class Extras {
       () => new Set(facet.containers.list().map((c) => c.id)),
     );
     this.exemptions = new ExemptionManager(session);
+    this.sso = new SsoSessions({
+      rules: () => this.rules.all(),
+      containerOf: (tabId) => facet.getTabContainer(tabId),
+      tabsOf: (containerId) => facet.tabs.tabsOf(containerId),
+      clearSite: async (containerId, site) => {
+        const jar = facet.containers.jar(containerId);
+        const removed = jar.removeSite(site);
+        if (removed === 0) return;
+        facet.containers.touchJar(containerId);
+        if (facet.tabs.tabsOf(containerId).length > 0)
+          await facet.rules.invalidate(containerId);
+        facet.log(
+          "info",
+          `sign-in provider ${site}: ${removed} cookies cleared from container ${containerId}`,
+        );
+      },
+      loadDirty: async () => {
+        const stored = (await local.get(SSO_DIRTY_KEY))[SSO_DIRTY_KEY];
+        return Array.isArray(stored)
+          ? stored.filter((k): k is string => typeof k === "string")
+          : [];
+      },
+      saveDirty: (keys) => local.set({ [SSO_DIRTY_KEY]: keys }),
+      setTimer: (run, ms) => setTimeout(run, ms),
+      clearTimer: (timer) => clearTimeout(timer as number),
+    });
     this.groups = new TabGroupProjection({
       tabs: b.tabs as unknown as TabsLike,
       tabGroups: b.tabGroups as unknown as TabGroupsLike,
@@ -255,6 +286,11 @@ export class Extras {
         this.usage.load((id) => this.facet.containers.get(id) !== undefined),
       ]);
       this.started = true;
+      await this.sso.start(
+        (await this.b.tabs.query({}).catch(() => []))
+          .filter((t) => t.id !== undefined && t.url !== undefined)
+          .map((t) => ({ id: t.id!, url: t.url! })),
+      );
       void this.menu.rebuild(this.facet.containers.list());
       await this.saved.start();
       void this.groups.adoptExisting(); // groups Chrome kept through a restart; titles of earlier versions get the glyph
@@ -330,6 +366,7 @@ export class Extras {
         // follow immediately.
         this.exemptions.markPlacement(event.tabId, event.containerId);
         this.engine.noteTabAssigned(event.tabId, event.containerId);
+        this.sso.containerChanged(event.tabId);
         void this.ready.then(() => {
           void this.groups.tabAssigned(event.tabId, event.containerId);
           void this.badges.apply(event.tabId);
@@ -347,6 +384,7 @@ export class Extras {
       case "tab-unassigned":
         // Synchronous, like tab-assigned: a tab taken out of every container is out of its parent's hands.
         this.engine.noteTabAssigned(event.tabId, null);
+        this.sso.containerChanged(event.tabId);
         void this.ready.then(() => {
           this.saved.layoutChanged();
           void this.groups.tabUnassigned(event.tabId, event.containerId);
@@ -522,6 +560,32 @@ export class Extras {
     }
   }
 
+  /** `webNavigation.onCommitted` of a main frame: a tab on a sign-in provider's site is noted for its cleaning. */
+  handleSsoCommitted(details: { frameId: number; tabId: number; url: string }) {
+    if (details.frameId !== 0) return;
+    void this.facet.ready
+      .then(() => this.ready)
+      .then(() => this.sso.committed(details.tabId, details.url));
+  }
+
+  /** `webNavigation.onCommitted` of a main frame the user navigated (typed address, bookmark): sign-in providers' rules apply. */
+  async handleDirectNavigation(details: {
+    tabId: number;
+    frameId: number;
+    url: string;
+    documentLifecycle?: string;
+    timeStamp?: number;
+  }): Promise<void> {
+    if (details.frameId !== 0) return;
+    await this.facet.ready;
+    await this.ready;
+    try {
+      await this.engine.handleDirectNavigation(details);
+    } catch (error) {
+      this.facet.log("error", "domain rule failed", String(error));
+    }
+  }
+
   handleCreatedNavigationTarget(details: {
     sourceTabId: number;
     tabId: number;
@@ -601,6 +665,7 @@ export class Extras {
       );
     this.exemptions.forget(tabId);
     this.engine.forgetTab(tabId);
+    this.sso.closed(tabId);
     this.mark.forget(tabId);
     this.badges.forget(tabId);
   }

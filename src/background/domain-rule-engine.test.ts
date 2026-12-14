@@ -294,6 +294,54 @@ describe("DomainRuleEngine", () => {
     });
   });
 
+  describe("a single sign-on provider", () => {
+    const apple: DomainRule = {
+      domain: "apple.com",
+      action: "always",
+      containerId: "apple",
+      sso: "keep",
+    };
+
+    it("is not judged when a page takes the tab there, nor what follows it", async () => {
+      const { nav, events, tabs, engine } = setup([apple, always]);
+      tabs.set(1, "shop");
+      expect(await nav(1, "https://id.apple.com/auth")).toBe("skipped");
+      // The redirect back to the shop's own sign-in handler is part of the same sign-in.
+      expect(
+        await engine.handleServerRedirect({
+          tabId: 1,
+          frameId: 0,
+          url: "https://github.com/cb",
+        }),
+      ).toBe("skipped");
+      expect(events).toEqual([]);
+    });
+
+    it("moves a tab only for a navigation the user started", async () => {
+      const { events, tabs, engine } = setup([apple]);
+      tabs.set(1, "shop");
+      expect(
+        await engine.handleDirectNavigation({
+          tabId: 1,
+          frameId: 0,
+          url: "https://id.apple.com/",
+        }),
+      ).toBe("moved");
+      expect(events).toEqual(["replace 1 -> 100 apple https://id.apple.com/"]);
+    });
+
+    it("ignores a user's navigation to a site without a provider rule, and one that was placed on purpose", async () => {
+      const { events, tabs, engine, exemptions } = setup([apple, always]);
+      tabs.set(1, "shop");
+      const direct = (url: string) =>
+        engine.handleDirectNavigation({ tabId: 1, frameId: 0, url });
+      expect(await direct("https://github.com/")).toBe("skipped");
+      exemptions.markPlacement(1, "shop");
+      expect(await direct("https://id.apple.com/")).toBe("skipped");
+      expect(events).toEqual([]);
+    });
+  });
+
   it("children of plain tabs are judged normally", async () => {
     const { nav, engine } = setup([always]);
     engine.noteChildOfContainerTab(2, 1); // parent 1 is plain: nothing recorded

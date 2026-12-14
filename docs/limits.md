@@ -372,6 +372,20 @@ container, try again with other extensions turned off.
   an OAuth flow in a plain tab that goes through a site with a rule for another container, or with no rule under `*`, is moved.
 - Rules are keyed by registrable domain (eTLD+1); a rule for `github.com` covers `gist.github.com` and cannot be
   narrowed to a subdomain. A site is never moved more than four times in ten seconds (loop guard).
+- **Single sign-on providers.** An `always` rule can be marked as a sign-in provider (not for `*`). A tab that gets to such a site
+  from a page (a link, a form, a redirect, a popup) stays where it is, and so does what follows the hop; only a navigation the
+  user starts (typed address, address-bar suggestion, bookmark; `onCommitted`, transition type `typed`, `auto_bookmark`,
+  `generated`, `keyword`, `keyword_generated`, `start_page`) moves the tab into the rule's container, after the first
+  request has left from where the tab was. The browser does not tell before the request which of the two it is, so a link
+  you click yourself to a provider's site (a "My Apple ID" link) stays where it is as well. The provider's session is in
+  the container the tab is in: a page in that container with an embedded script of the provider can see it, unless the rule
+  clears it. A provider rule has one of five settings: keep the session; clear when the tab that visited it closes; clear
+  when the container has no tab left; clear 15 or 60 seconds after the last tab left the provider. Clearing removes the
+  provider's cookies (its site and subdomains) from the jar of every container but the rule's own; it does not log the
+  provider out (its server session lives on until it expires), and a page that is still open on the provider's site
+  keeps what it has loaded. Sessions that may hold cookies are written down (`ssoDirty`), so a restart of the worker or
+  of the browser settles them at the start: timed and "tab" sessions at once, "container" sessions if the container has
+  no tab.
 - Rules for a container that is deleted are deleted with it.
 - **The `*` rule** (optional, one, always applied last, only when the site has no rule of its own) opens every other site in
   a container or outside containers (`plain`), so a container tab that goes anywhere else is replaced by a fresh tab like

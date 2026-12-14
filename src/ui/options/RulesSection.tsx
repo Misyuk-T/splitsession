@@ -7,6 +7,7 @@ import {
   FALLBACK_DOMAIN,
   normalizeRuleDomain,
   type RuleAction,
+  type SsoClear,
 } from "../../core";
 import { facetApi } from "../../engine/api-client";
 import { Button, Dot } from "../components/Button";
@@ -16,6 +17,19 @@ import { TextField } from "../components/TextField";
 import { describeError } from "../format";
 import { IconShield } from "../icons";
 import { Accordion, type SectionState } from "./Accordion";
+
+const SSO_NONE = "none";
+const SSO_OPTIONS = [
+  { value: SSO_NONE, label: "Not a sign-in provider" },
+  { value: "keep", label: "Sign-in provider: keep the session" },
+  { value: "tab", label: "Sign-in provider: clear when the tab closes" },
+  {
+    value: "container",
+    label: "Sign-in provider: clear when the container closes",
+  },
+  { value: "15s", label: "Sign-in provider: clear 15 seconds after leaving" },
+  { value: "60s", label: "Sign-in provider: clear 60 seconds after leaving" },
+];
 
 const ACTIONS = [
   { value: "always", label: "Always open in a container" },
@@ -39,6 +53,7 @@ export const RulesSection = ({
   const [site, setSite] = useState("");
   const [chosenAction, setAction] = useState<RuleAction>("always");
   const [containerId, setContainerId] = useState<string | null>(null);
+  const [sso, setSso] = useState<string>(SSO_NONE);
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,12 +97,18 @@ export const RulesSection = ({
     setError(null);
     try {
       const rule: DomainRule = needsContainer
-        ? { domain: checked.domain, action: "always", containerId: chosen!.id }
+        ? {
+            domain: checked.domain,
+            action: "always",
+            containerId: chosen!.id,
+            ...(sso !== SSO_NONE && !fallback ? { sso: sso as SsoClear } : {}),
+          }
         : { domain: checked.domain, action: action as "ask" | "plain" };
       await facetApi.setDomainRule(rule);
       await load();
       setNote(`Rule saved for ${checked.domain}.`);
       setSite("");
+      setSso(SSO_NONE);
       setTouched(false);
       document.getElementById("rule-site")?.focus(); // ready for the next rule
     } catch (e) {
@@ -111,6 +132,7 @@ export const RulesSection = ({
     setSite(rule.domain);
     setAction(rule.action);
     setContainerId(rule.containerId ?? null);
+    setSso(rule.sso ?? SSO_NONE);
     setNote(null);
     document.getElementById("rule-site")?.focus();
   };
@@ -133,6 +155,12 @@ export const RulesSection = ({
             in a container or outside containers. A tab that moves has already
             sent its first request from where it was, so that one request is not
             isolated.
+          </p>
+          <p>
+            Mark a site other sites sign in with as a “sign-in provider”: a tab
+            that a page sends there stays in its container, and only an address
+            you type or a bookmark follows the rule. The setting also says when
+            the provider’s cookies are cleared from the other containers.
           </p>
         </More>
       </div>
@@ -194,6 +222,19 @@ export const RulesSection = ({
               />
             </div>
           )}
+          {needsContainer && !fallback && (
+            <div class="opt-ruleform__col">
+              <span class="fx-field__label" id="rule-sso-label">
+                Sign-in provider
+              </span>
+              <Select
+                label="Sign-in provider"
+                value={sso}
+                options={SSO_OPTIONS}
+                onChange={setSso}
+              />
+            </div>
+          )}
           <Button type="submit" variant="primary" disabled={!valid}>
             {existing ? "Replace rule" : "Add rule"}
           </Button>
@@ -236,7 +277,9 @@ export const RulesSection = ({
                     "Open outside containers"
                   ) : (
                     <>
-                      Always open in{" "}
+                      {rule.sso
+                        ? "Sign-in provider, opens in "
+                        : "Always open in "}
                       {target ? (
                         <>
                           <Dot color={CONTAINER_HEX[target.color]} />{" "}

@@ -1,5 +1,10 @@
 import { CookieJar } from "./jar/cookie-jar";
-import { type DomainRule, isBasicRule, validateRule } from "./domain-rules";
+import {
+  type DomainRule,
+  isBasicRule,
+  type SsoClear,
+  validateRule,
+} from "./domain-rules";
 import { collapseName, MAX_STORED_NAME } from "./names";
 import {
   isSavableUrl,
@@ -37,6 +42,8 @@ export interface ExportedRule {
   action: "always" | "ask" | "plain";
   /** ID of an entry of `containers` (for `always`). */
   containerId?: ContainerId;
+  /** The site is a single sign-on provider (`always` only; the value is when its cookies are cleared): exported under `moreRules`. */
+  sso?: SsoClear;
 }
 
 export interface ExportFile {
@@ -47,7 +54,7 @@ export interface ExportFile {
   /** Parsed files: all rules, `moreRules` included. Built files: only the rules every build reads. */
   rules: ExportedRule[];
   /**
-   * Present only when there are rules older builds cannot read (the "*" rule, `plain` rules); older builds ignore the
+   * Present only when there are rules older builds cannot read (the "*" rule, `plain` and `sso` rules); older builds ignore the
    * field, so such a file is still version 1 and imports there with the other rules.
    */
   moreRules?: ExportedRule[];
@@ -67,7 +74,14 @@ function exportRule(
   if (r.action === "ask" || r.action === "plain")
     return [{ domain: r.domain, action: r.action }];
   if (r.containerId === undefined || !known.has(r.containerId)) return [];
-  return [{ domain: r.domain, action: "always", containerId: r.containerId }];
+  return [
+    {
+      domain: r.domain,
+      action: "always",
+      containerId: r.containerId,
+      ...(r.sso !== undefined ? { sso: r.sso } : {}),
+    },
+  ];
 }
 
 export function buildExport(input: {

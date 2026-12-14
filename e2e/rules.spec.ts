@@ -1,4 +1,12 @@
-import { at, expect, ext, followReplacement, go, test } from "./fixtures";
+import {
+  at,
+  expect,
+  ext,
+  type Facet,
+  followReplacement,
+  go,
+  test,
+} from "./fixtures";
 
 interface Rule {
   domain: string;
@@ -490,6 +498,114 @@ test.describe("domain rules", () => {
     );
   });
 
+  for (const sso of [undefined, "tab"])
+    test(`a sign-in through a provider's page in the same tab ${sso ? "ends signed in, in the container it began in" : "breaks when the provider has an ordinary rule"}`, async ({
+      facet,
+    }) => {
+      const A = await facet.container("A");
+      const W = await facet.container("Work");
+      await facet.api("setDomainRule", {
+        domain: "a.localhost",
+        action: "always",
+        containerId: A.id,
+      });
+      await facet.api("setDomainRule", {
+        domain: "sso.localhost",
+        action: "always",
+        containerId: W.id,
+        ...(sso ? { sso } : {}),
+      });
+      let tab = await facet.openIn(A.name, at("a.localhost", "/whoami"));
+      const visit = (u: string) =>
+        tab.evaluate((to) => void (location.href = to), u);
+      const provider = at("sso.localhost", "/whoami-sso");
+      if (sso) {
+        await visit(provider);
+        await expect.poll(() => tab.url()).toBe(provider);
+      } else {
+        tab = await followReplacement(facet, tab, () => visit(provider));
+      }
+      // The user signs in there, and the provider sends the tab back with a code.
+      const authorize = `/authorize?redirect_uri=${encodeURIComponent(at("a.localhost", "/oauth/callback"))}`;
+      const signIn = at(
+        "sso.localhost",
+        `/sso/login?user=alice&next=${encodeURIComponent(authorize)}`,
+      );
+      if (sso) await visit(signIn);
+      else tab = await followReplacement(facet, tab, () => visit(signIn));
+      await expect(tab.locator("#user")).toHaveText(
+        sso ? "alice" : "anonymous",
+      );
+      expect(tab.url()).toBe(at("a.localhost", "/whoami"));
+      expect(await facet.api("getTabContainer", await facet.tabIdOf(tab))).toBe(
+        A.id,
+      );
+    });
+
+  test("a single sign-on provider: a page's link leaves the tab where it is, a typed address follows the rule", async ({
+    facet,
+  }) => {
+    const A = await facet.container("A");
+    const W = await facet.container("Work");
+    await facet.api("setDomainRule", {
+      domain: "cdn.localhost",
+      action: "always",
+      containerId: W.id,
+      sso: "keep",
+    });
+    const tab = await facet.openIn(A.name, at("b.localhost", "/whoami"));
+    const target = at("cdn.localhost", "/whoami");
+
+    // What a "Sign in with" button does: the page navigates the tab.
+    await tab.evaluate((u) => void (location.href = u), target);
+    await expect.poll(() => tab.url()).toBe(target);
+    expect(await facet.api("getTabContainer", await facet.tabIdOf(tab))).toBe(
+      A.id,
+    );
+
+    // The user types the address: the rule applies.
+    const moved = await followReplacement(facet, tab, () =>
+      go(tab, at("cdn.localhost", "/whoami?typed=1")),
+    );
+    expect(await facet.api("getTabContainer", await facet.tabIdOf(moved))).toBe(
+      W.id,
+    );
+  });
+
+  test("a single sign-on provider's cookies are cleared from the container when the tab that visited it closes", async ({
+    facet,
+  }) => {
+    const A = await facet.container("A");
+    const W = await facet.container("Work");
+    await facet.api("setDomainRule", {
+      domain: "cdn.localhost",
+      action: "always",
+      containerId: W.id,
+      sso: "tab",
+    });
+    const hostCookies = async () =>
+      (await facet.api<Array<{ domain: string }>>("getJar", A.id)).filter((c) =>
+        c.domain.endsWith("cdn.localhost"),
+      );
+    const tab = await facet.openIn(A.name, at("b.localhost", "/whoami"));
+    const login = at("cdn.localhost", "/login?user=provider&next=/whoami");
+    await tab.evaluate((u) => void (location.href = u), login);
+    await expect.poll(() => tab.url()).toContain("/whoami");
+    await expect
+      .poll(async () => (await hostCookies()).length)
+      .toBeGreaterThan(0);
+    // Back to the shop: leaving the provider is not closing the tab.
+    await expect(tab.locator("#user")).toHaveText("provider"); // the redirect has landed
+    await tab.evaluate(
+      (u) => void (location.href = u),
+      at("b.localhost", "/whoami?back=1"),
+    );
+    await expect.poll(() => tab.url()).toContain("back=1");
+    expect(await hostCookies()).not.toEqual([]);
+    await tab.close();
+    await expect.poll(hostCookies, { timeout: 10_000 }).toEqual([]);
+  });
+
   test("a server redirect of a plain tab is left alone: a sign-in chain that starts outside containers stays in one jar", async ({
     facet,
   }) => {
@@ -511,6 +627,78 @@ test.describe("domain rules", () => {
     expect(await facet.api("getTabContainer", await facet.tabIdOf(tab))).toBe(
       null,
     );
+  });
+
+  test("a sign-in provider rule is exported with the rules older builds cannot read, and an import brings it back", async ({
+    facet,
+  }) => {
+    const W = await facet.container("Work");
+    const rule = {
+      domain: "cdn.localhost",
+      action: "always" as const,
+      containerId: W.id,
+      sso: "60s" as const,
+    };
+    await facet.api("setDomainRule", rule);
+    const file = await facet.api<{
+      rules: Array<{ domain: string }>;
+      moreRules?: Array<{ domain: string; sso?: string }>;
+    }>("exportData", {});
+    expect(file.rules.map((r) => r.domain)).not.toContain("cdn.localhost");
+    expect(file.moreRules).toEqual([
+      expect.objectContaining({ domain: "cdn.localhost", sso: "60s" }),
+    ]);
+    await facet.api("removeDomainRule", "cdn.localhost");
+    expect(await facet.api<Rule[]>("listDomainRules")).toEqual([]);
+    await facet.api("importData", file);
+    expect(await facet.api<Rule[]>("listDomainRules")).toEqual([rule]);
+  });
+
+  const visitProvider = async (facet: Facet, mode: string) => {
+    const A = await facet.container("A");
+    const W = await facet.container("Work");
+    await facet.api("setDomainRule", {
+      domain: "cdn.localhost",
+      action: "always",
+      containerId: W.id,
+      sso: mode,
+    });
+    const tab = await facet.openIn(A.name, at("b.localhost", "/whoami"));
+    const jar = async () =>
+      (await facet.api<Array<{ domain: string }>>("getJar", A.id)).filter((c) =>
+        c.domain.endsWith("cdn.localhost"),
+      ).length;
+    await tab.evaluate(
+      (u) => void (location.href = u),
+      at("cdn.localhost", "/login?user=provider&next=/whoami"),
+    );
+    await expect.poll(jar).toBeGreaterThan(0);
+    await expect(tab.locator("#user")).toHaveText("provider"); // the redirect has landed
+    await tab.evaluate(
+      (u) => void (location.href = u),
+      at("b.localhost", "/whoami?back=1"),
+    );
+    await expect.poll(() => tab.url()).toContain("back=1");
+    return { tab, jar };
+  };
+
+  test("a sign-in provider's cookies are cleared when the container has no tab left", async ({
+    facet,
+  }) => {
+    const { tab, jar } = await visitProvider(facet, "container");
+    expect(await jar()).toBeGreaterThan(0);
+    await tab.close();
+    await expect.poll(jar, { timeout: 10_000 }).toBe(0);
+  });
+
+  test("a sign-in provider's cookies are cleared some seconds after the tab left", async ({
+    facet,
+  }) => {
+    test.setTimeout(60_000);
+    const { jar } = await visitProvider(facet, "15s");
+    await new Promise((r) => setTimeout(r, 5_000));
+    expect(await jar()).toBeGreaterThan(0); // not yet
+    await expect.poll(jar, { timeout: 25_000 }).toBe(0);
   });
 
   test('"ask": the choose page opens; choosing and remembering turns it into an "always" rule', async ({

@@ -128,9 +128,23 @@ export class DomainRuleEngine {
     return this.handleBeforeNavigate(details, true);
   }
 
+  /**
+   * A main frame committed a page the user asked for (typed address, bookmark): the one navigation that moves a tab to a
+   * single sign-on provider's container. `onBeforeNavigate` leaves such sites alone, as it cannot tell how the navigation
+   * came about; the first request has left from where the tab was.
+   */
+  handleDirectNavigation(
+    details: NavigationDetails,
+  ): Promise<"moved" | "asked" | "skipped"> {
+    const rule = findRule(this.deps.rules(), details.url);
+    if (!rule?.sso) return Promise.resolve("skipped");
+    return this.handleBeforeNavigate(details, false, true);
+  }
+
   async handleBeforeNavigate(
     details: NavigationDetails,
     redirected = false,
+    direct = false,
   ): Promise<"moved" | "asked" | "skipped"> {
     const { tabId, frameId, url } = details;
     if (
@@ -192,6 +206,12 @@ export class DomainRuleEngine {
     const rule = findRule(this.deps.rules(), url);
     if (exempt) this.shielded.add(tabId);
     if (!rule || exempt) return "skipped";
+    // A single sign-on provider is not judged before the request: only a navigation the user started moves the tab
+    // (`handleDirectNavigation`), and what follows a hop through the provider belongs to the same sign-in.
+    if (rule.sso && !direct) {
+      this.shielded.add(tabId);
+      return "skipped";
+    }
     if (redirected && isFallbackRule(rule)) return "skipped";
     // The fallback rule leaves a popup window alone for as long as it stays in its parent's container: a login in it
     // takes longer than the grace period, and replacing the popup would cut its `window.opener`.

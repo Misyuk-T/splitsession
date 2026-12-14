@@ -1,4 +1,4 @@
-import { domainMatches, hostnameOf } from "../site";
+import { domainMatches, hostnameOf, registrableDomain } from "../site";
 import type { Cookie } from "../types";
 import {
   type ParseContext,
@@ -141,6 +141,18 @@ export class CookieJar {
 
   remove(identity: CookieIdentity): boolean {
     return this.store.delete(cookieKey(identity));
+  }
+
+  /** Removes every cookie of a site (its registrable domain, subdomains included); returns how many were removed. */
+  removeSite(site: string): number {
+    let removed = 0;
+    for (const [key, cookie] of this.store) {
+      const host = hostnameOf(cookie.domain.replace(/^\./, ""));
+      if ((registrableDomain(host) ?? host) !== site) continue;
+      this.store.delete(key);
+      removed++;
+    }
+    return removed;
   }
 
   /** Drops expired cookies; returns how many were removed. */
