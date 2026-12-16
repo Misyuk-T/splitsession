@@ -22,6 +22,33 @@ pnpm dev            # WXT dev mode (Full) with a throwaway Chrome profile; pnpm 
 pnpm stand          # the e2e stand alone: http://a.localhost:47321/
 ```
 
+### Codex browser (Owl)
+
+Run `pnpm build:owl` and load `.output/owl/chrome-mv3` as an unpacked extension in a test profile.
+It uses the Store permission set (basic bridge, no debugger) and the same extension ID as unpacked Full.
+Use a separate profile if Full is already installed. Reload the extension after rebuilding.
+This opt-in build is outside the release ZIPs.
+
+Codex chooses the tab position and requires extension-created tabs to be active.
+Even `active: false` can bring a new tab to the front. The popup starts at `about:blank`
+because the host can accept Chrome's new-tab URL and then fail to load it.
+On a newly created blank tab, assignment checks the current and pending URLs after content scripts
+are ready. Only a lookup reporting that exact new ID as missing is retried.
+
+Run the following from the repository root after building. The unit suite uses Full with the Owl
+flag enabled. The browser tests use the actual Owl bundle in a temporary Chromium profile.
+
+```sh
+FACET_EDITION=owl pnpm test
+FACET_EDITION=owl pnpm exec playwright test -c e2e/playwright.config.ts owl.spec.ts popup.spec.ts rules.spec.ts duplicate-tab.spec.ts
+```
+
+For a live check, create a container from the popup and verify that one blank tab belongs to it
+before browsing. Set an Always rule for a test site and navigate there from an ordinary tab.
+Expect one replacement in the selected container. With the bridge enabled, try `open_tab` and
+`open_in_container` with `active` omitted and with `active: false`. Verify one active tab per request
+and check the assignment in `list_tabs`.
+
 ### E2E
 
 `pnpm e2e` builds the extension and runs `e2e/*.spec.ts` with Playwright's bundled Chromium (branded Chrome no longer

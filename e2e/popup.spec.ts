@@ -442,6 +442,8 @@ test.describe("popup", () => {
         .getByTestId("container-tabs"),
     ).toHaveText("1 tab");
     await again.close();
+    if (process.env.FACET_EDITION === "owl")
+      await expect(tab).toHaveURL("about:blank");
     // Typing an address into that tab keeps it isolated: here via navigation as the omnibox would do it.
     await tab.goto(at("a.localhost", "/login?user=blank-tab")); // 302 to /whoami
     await expect(tab.locator("#user")).toHaveText("blank-tab");

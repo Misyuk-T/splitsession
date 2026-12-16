@@ -8,7 +8,8 @@ import { KNOWN_COPY_IDS } from "./src/core/copies";
 /**
  * Editions from one codebase (docs/decisions.md, "Two editions" and "The store item becomes Full"). `FACET_EDITION`:
  * `lite` selects Lite; `store` selects the Chrome Web Store package of Full (Full code, no `key`: the store item's ID
- * comes from the store); anything else is Full, the author's daily build (pinned ID) and the default of `pnpm build`,
+ * comes from the store); `owl` adapts the store build for Codex, using the unpacked development ID.
+ * Anything else is Full, the author's daily build (pinned ID) and the default of `pnpm build`,
  * `pnpm dev` and the e2e suite. Everything that differs per edition lives in this one table (the product was called
  * Facet until 2026-10-11; see docs/decisions.md, "Rename").
  */
@@ -47,11 +48,23 @@ const EDITIONS = {
   },
 } as const;
 type Edition = keyof typeof EDITIONS;
+const requested = process.env.FACET_EDITION;
+const owl = requested === "owl";
 const edition: Edition =
-  process.env.FACET_EDITION === "lite" || process.env.FACET_EDITION === "store"
-    ? process.env.FACET_EDITION
-    : "full";
-const { full, cdp } = EDITIONS[edition];
+  requested === "lite"
+    ? "lite"
+    : requested === "store" || owl
+      ? "store"
+      : "full";
+const build = owl
+  ? {
+      ...EDITIONS.store,
+      name: "SplitSession (Codex preview)",
+      pinnedKey: true,
+      outDir: ".output/owl",
+    }
+  : EDITIONS[edition];
+const { full, cdp } = build;
 
 // Test only: `FACET_TEST_KEY` (base64 SPKI) puts that public key into any edition, so a Lite and a store build share one ID
 // (e2e/store-upgrade.spec.ts, the Lite -> Full update on one store item). A release build never sets it; scripts/check-lite.mjs
@@ -59,7 +72,7 @@ const { full, cdp } = EDITIONS[edition];
 const testKey = process.env.FACET_TEST_KEY?.trim();
 const extensionKey =
   testKey ||
-  (EDITIONS[edition].pinnedKey
+  (build.pinnedKey
     ? readFileSync(
         new URL("./extension-key.pub", import.meta.url),
         "utf8",
@@ -94,8 +107,10 @@ export default defineConfig({
   srcDir: "src",
   // Full keeps `.output/chrome-mv3` (the folder loaded unpacked in Chrome); Lite builds into `.output/lite/chrome-mv3`, the
   // store package into `.output/store/chrome-mv3`.
-  outDir: process.env.FACET_OUT_DIR ?? EDITIONS[edition].outDir,
-  zip: { artifactTemplate: `splitsession-${edition}-{{version}}.zip` },
+  outDir: process.env.FACET_OUT_DIR ?? build.outDir,
+  zip: {
+    artifactTemplate: `splitsession-${owl ? "owl" : edition}-{{version}}.zip`,
+  },
   vite: () => ({
     plugins: [
       preact(),
@@ -120,6 +135,7 @@ export default defineConfig({
     // modules only those branches use (agent bridge, CDP, activity overlay, page-name features); `__CDP__` does the same for
     // the DevTools-protocol code in the store build, which keeps the rest of the agent bridge.
     define: {
+      __OWL__: JSON.stringify(owl),
       __FULL__: JSON.stringify(full),
       __CDP__: JSON.stringify(cdp),
       __TEST_NM_HIDDEN__: JSON.stringify(grantNativeMessaging),
@@ -149,9 +165,9 @@ export default defineConfig({
     },
   },
   manifest: {
-    name: EDITIONS[edition].name,
+    name: build.name,
     short_name: "SplitSession",
-    description: EDITIONS[edition].description,
+    description: build.description,
     ...(extensionKey ? { key: extensionKey } : {}),
     minimum_chrome_version: "119",
     permissions: [

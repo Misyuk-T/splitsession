@@ -6,6 +6,7 @@ import { ContainerError } from "../../engine/storage/container-store";
 import type { ServiceWorkerPolicy } from "../../engine/sw-policy";
 import type { FacetEvents } from "../events";
 import { RESTORE_KEY, type TabRestore } from "../restore";
+import { getNewBlank } from "./new-tab";
 import type { EngineCore } from "./types";
 import { siteOfHttp } from "./urls";
 
@@ -25,7 +26,7 @@ export class Assignments {
   /** Assignments under way, per tab. */
   private readonly running = new Map<
     number,
-    { containerId: ContainerId; work: Promise<number> }
+    { containerId: ContainerId; requireBlank: boolean; work: Promise<number> }
   >();
 
   constructor(private readonly d: AssignmentsDeps) {}
@@ -40,13 +41,22 @@ export class Assignments {
   }
 
   /** Returns the time the rules became active. Throws (and leaves the tab unassigned) if they could not be installed. */
-  assign(tabId: number, containerId: ContainerId): Promise<number> {
+  assign(
+    tabId: number,
+    containerId: ContainerId,
+    requireBlank = false,
+  ): Promise<number> {
     const running = this.running.get(tabId);
-    if (running && running.containerId === containerId) return running.work;
+    if (
+      running &&
+      running.containerId === containerId &&
+      (!requireBlank || running.requireBlank)
+    )
+      return running.work;
     const work = (
       running ? running.work.catch(() => 0) : Promise.resolve(0)
-    ).then(() => this.assignNow(tabId, containerId));
-    const entry = { containerId, work };
+    ).then(() => this.assignNow(tabId, containerId, requireBlank));
+    const entry = { containerId, requireBlank, work };
     this.running.set(tabId, entry);
     const done = () => {
       if (this.running.get(tabId) === entry) this.running.delete(tabId);
@@ -58,6 +68,7 @@ export class Assignments {
   private async assignNow(
     tabId: number,
     containerId: ContainerId,
+    requireBlank: boolean,
   ): Promise<number> {
     if (!Number.isInteger(tabId) || tabId < 0)
       throw new ContainerError(`invalid tab id ${tabId}`);
@@ -68,7 +79,7 @@ export class Assignments {
     const release = this.d.scripts.hold();
     try {
       await this.d.scripts.ensure();
-      return await this.assignRegistered(tabId, containerId);
+      return await this.assignRegistered(tabId, containerId, requireBlank);
     } finally {
       release();
     }
@@ -77,9 +88,12 @@ export class Assignments {
   private async assignRegistered(
     tabId: number,
     containerId: ContainerId,
+    requireBlank: boolean,
   ): Promise<number> {
     const { tabs, rules } = this.d;
-    const tab = await this.d.b.tabs.get(tabId);
+    const tab = requireBlank
+      ? await getNewBlank(this.d.b.tabs, tabId)
+      : await this.d.b.tabs.get(tabId);
     const prev = tabs.get(tabId);
     if (prev?.containerId === containerId && prev.activeSince !== null)
       return prev.activeSince;
