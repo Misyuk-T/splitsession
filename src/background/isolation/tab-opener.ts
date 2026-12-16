@@ -1,6 +1,7 @@
 import { type ContainerId, isHttpUrl } from "../../core";
 import { ContainerError } from "../../engine/storage/container-store";
 import type { TabRestore } from "../restore";
+import { getNewBlank, removeIfUnchanged } from "./new-tab";
 import type { OwnTabs } from "./own-tabs";
 import type { EngineCore } from "./types";
 
@@ -56,7 +57,7 @@ export class TabOpener {
       try {
         await this.d.assign(tab.id, container.id);
       } catch (error) {
-        await b.tabs.remove(tab.id).catch(() => {});
+        await removeIfUnchanged(b.tabs, tab.id, "about:blank");
         throw error;
       }
       options.onAssigned?.(tab.id);
@@ -65,6 +66,7 @@ export class TabOpener {
           .update(tab.id, { openerTabId: options.openerTabId })
           .catch(() => {});
       await this.d.prepareNavigation(url);
+      if (__OWL__) await getNewBlank(b.tabs, tab.id);
       await b.tabs.update(tab.id, { url });
     } finally {
       this.d.own.done(tab.id);
@@ -107,6 +109,7 @@ export class TabOpener {
     try {
       await this.d.restore.clear(tab.id);
       onCreated?.(tab.id);
+      if (__OWL__) await getNewBlank(b.tabs, tab.id);
       await b.tabs.update(tab.id, { url });
     } finally {
       this.d.own.done(tab.id);
@@ -121,8 +124,12 @@ export class TabOpener {
     index?: number;
     pinned?: boolean;
   }): Promise<{ id?: number }> {
-    return this.d.own.createBlank(
-      this.d.b.tabs.create({ ...props, url: "about:blank" }),
-    );
+    const options = { ...props, url: "about:blank" };
+    // Owl requires active tabs and chooses their position, including for replacements.
+    if (__OWL__) {
+      options.active = true;
+      delete options.index;
+    }
+    return this.d.own.createBlank(this.d.b.tabs.create(options));
   }
 }

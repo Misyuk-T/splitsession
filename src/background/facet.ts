@@ -251,7 +251,8 @@ export class Facet {
       ...core,
       own: this.own,
       restore: this.restore,
-      assign,
+      assign: (id, container) =>
+        this.assignments.assign(id, container, __OWL__),
     });
     this.browserEvents = new BrowserEvents({
       ...core,
@@ -496,7 +497,7 @@ export class Facet {
   async assignTab(
     tabId: number,
     containerId: ContainerId | null,
-    options: { reload?: boolean } = {},
+    options: { reload?: boolean; requireBlank?: boolean } = {},
   ): Promise<void> {
     await this.ready;
     // A tab waiting for its restore decision: this is the user's (or an agent's) decision.
@@ -505,7 +506,7 @@ export class Facet {
       await this.assignments.unassign(tabId);
     } else {
       this.detector.forgetTab(tabId);
-      await this.assign(tabId, containerId);
+      await this.assignments.assign(tabId, containerId, options.requireBlank);
     }
     if (options.reload) {
       // A waiting tab shows SplitSession's own page: it goes to the address it stood for.
@@ -568,11 +569,11 @@ export class Facet {
     return this.opener.replaceTab(tabId, containerId, url, onCreated);
   }
 
-  /** See `OwnTabs.track`: the group guard must not take a tab SplitSession is placing. */
-  trackOwnCreation<T extends { id?: number }>(
+  /** In Owl, wait for the popup's about:blank to commit just like a domain-rule replacement. */
+  trackPopupCreation<T extends { id?: number }>(
     creation: Promise<T>,
   ): Promise<T> {
-    return this.own.track(creation);
+    return __OWL__ ? this.own.createBlank(creation) : this.own.track(creation);
   }
 
   ownTabDone(tabId: number): void {
