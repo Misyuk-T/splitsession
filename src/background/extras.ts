@@ -336,6 +336,14 @@ export class Extras {
           void this.mark.refresh(event.tabId);
         });
         break;
+      case "link-opened":
+        // After tab-assigned and before the tab navigates: the placement is the link's, not a deliberate one.
+        this.engine.noteChildOfContainerTab(
+          event.tabId,
+          event.openerTabId,
+          Promise.resolve(false),
+        );
+        break;
       case "tab-unassigned":
         // Synchronous, like tab-assigned: a tab taken out of every container is out of its parent's hands.
         this.engine.noteTabAssigned(event.tabId, null);

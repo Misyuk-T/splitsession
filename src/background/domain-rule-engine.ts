@@ -193,9 +193,10 @@ export class DomainRuleEngine {
     if (exempt) this.shielded.add(tabId);
     if (!rule || exempt) return "skipped";
     if (redirected && isFallbackRule(rule)) return "skipped";
-    // The fallback rule leaves such a tab alone for as long as it stays in its parent's container: a login in a popup
+    // The fallback rule leaves a popup window alone for as long as it stays in its parent's container: a login in it
     // takes longer than the grace period, and replacing the popup would cut its `window.opener`.
-    if (inParentsContainer && isFallbackRule(rule)) return "skipped";
+    if (inParentsContainer && childOfPopup && isFallbackRule(rule))
+      return "skipped";
     const decision = decideRule(rule, current);
     if (decision.kind === "none") return "skipped";
     if (!this.allowAction(tabId)) {

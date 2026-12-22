@@ -207,7 +207,7 @@ describe("DomainRuleEngine", () => {
       expect(events).toEqual(["replace 2 -> 100 work https://github.com/"]);
     });
 
-    it("stays where it is for a site of the same container, and for `*`", async () => {
+    it("stays where it is for a site of the same container, and is judged by `*`", async () => {
       const { nav, events, tabs, engine } = setup([
         { domain: "github.com", action: "always", containerId: "home" },
         { domain: "*", action: "plain" },
@@ -216,8 +216,8 @@ describe("DomainRuleEngine", () => {
       engine.noteChildOfContainerTab(2, 1, link);
       tabs.set(2, "home");
       expect(await nav(2, "https://github.com/")).toBe("skipped");
-      expect(await nav(2, "https://example.com/")).toBe("skipped");
-      expect(events).toEqual([]);
+      expect(await nav(2, "https://example.com/")).toBe("moved");
+      expect(events).toEqual(["replace 2 -> 100 null https://example.com/"]);
     });
 
     it("a popup window is still not judged in its first moments", async () => {
@@ -357,7 +357,7 @@ describe("DomainRuleEngine", () => {
       expect(events).toEqual([]);
     });
 
-    it("leaves a child of a container page alone while it stays in the parent's container, even after the grace period", async () => {
+    it("leaves a popup of a container page alone while it stays in the parent's container, even after the grace period", async () => {
       const { nav, events, tabs, engine, tick } = setup([always, plain]);
       tabs.set(1, "home");
       engine.noteChildOfContainerTab(2, 1);

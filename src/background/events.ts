@@ -5,6 +5,8 @@ export type FacetEvent =
   | { type: "tab-assigned"; tabId: number; containerId: ContainerId }
   /** Also emitted when a tab is closed; the tab may already be gone. */
   | { type: "tab-unassigned"; tabId: number; containerId: ContainerId }
+  /** SplitSession opened a tab for a link of a container page; it is in the container and has not navigated yet. */
+  | { type: "link-opened"; tabId: number; openerTabId: number }
   | { type: "tab-replaced"; added: number; removed: number }
   /** From `Facet.createContainer` and `Facet.restoreContainer`: every way a container is added goes through them. */
   | { type: "container-created"; container: Container }

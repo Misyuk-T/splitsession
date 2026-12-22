@@ -273,6 +273,8 @@ export class Facet {
       containerRules: this.containerRules,
       openInContainer: (url, containerId, options) =>
         this.openInContainer(url, containerId, options),
+      linkOpened: (tabId, openerTabId) =>
+        this.events.emit({ type: "link-opened", tabId, openerTabId }),
     };
 
     // Where container tabs are (and what they show) is what a restore has to recognise.
