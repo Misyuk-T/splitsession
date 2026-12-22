@@ -1,6 +1,6 @@
 import { browser } from "wxt/browser";
 
-import { type ContainerId, ruleKeyOf } from "../core";
+import { type ContainerId, ruleKeyOf, sleep } from "../core";
 import type { StorageAreaLike } from "../engine/storage/storage-area";
 import { BridgeConsentStore } from "./bridge/consent";
 import { hasNativeMessaging } from "./bridge/native-permission";
@@ -23,6 +23,7 @@ import {
 } from "./tab-groups";
 import { TabReopener } from "./tab-reopener";
 import { retryWhileDragging } from "./tab-retry";
+import { WindowLinks } from "./window-links";
 
 /** Message to the title-prefix content script of a container tab. */
 export const RENAMED_MESSAGE = "facet/renamed";
@@ -30,6 +31,12 @@ export const RENAMED_MESSAGE = "facet/renamed";
 export const GROUP_SWEEP_ALARM = "splitsession-group-sweep";
 /** The sweep after the worker starts waits this long, so the tabs Chrome restores and the restore's decisions come first. */
 const START_SWEEP_DELAY_MS = 1_500;
+
+/**
+ * Chrome reports session rules as updated slightly before requests go by them (`stale-detector.ts`): a tab that left its
+ * container loads its page again this long after.
+ */
+const RULES_LAG_MS = 100;
 
 /**
  * Stage C: everything around the isolation engine that users see: settings, domain rules, tab-group projection and
@@ -42,6 +49,7 @@ export class Extras {
   readonly bridgeConsent: BridgeConsentStore | null;
   readonly rules: RuleStore;
   readonly exemptions: ExemptionManager;
+  private readonly windowLinks: WindowLinks;
   readonly groups: TabGroupProjection;
   readonly badges: BadgeIndicator;
   readonly engine: DomainRuleEngine;
@@ -99,6 +107,7 @@ export class Extras {
       () => new Set(facet.containers.list().map((c) => c.id)),
     );
     this.exemptions = new ExemptionManager(session);
+    this.windowLinks = new WindowLinks(session);
     this.groups = new TabGroupProjection({
       tabs: b.tabs as unknown as TabsLike,
       tabGroups: b.tabGroups as unknown as TabGroupsLike,
@@ -134,6 +143,20 @@ export class Extras {
         this.saved.willMove(tabId);
         await b.tabs.remove(tabId).catch(() => {});
         return newTabId;
+      },
+      canLeaveInPlace: (tabId) => !this.windowLinks.has(tabId),
+      leaveInPlace: async ({ tabId, url, transitionType }, onLeft) => {
+        // Out of the container's group first: the group guard would take a plain tab in it back into the container.
+        const containerId = facet.getTabContainer(tabId);
+        if (containerId !== null)
+          await this.groups.tabUnassigned(tabId, containerId);
+        await facet.assignTab(tabId, null);
+        onLeft();
+        await sleep(RULES_LAG_MS);
+        // A reload keeps the history entry, but would send a form again.
+        if (transitionType === "form_submit")
+          await b.tabs.update(tabId, { url });
+        else await b.tabs.reload(tabId);
       },
       navigate: async (tabId, url) => {
         // A rule moving a tab: no service worker of the target may answer the repeated navigation.
@@ -250,6 +273,7 @@ export class Extras {
       await Promise.all([
         this.settings.load(),
         this.exemptions.load(),
+        this.windowLinks.load(),
         this.groups.load(),
         this.rules.load(),
         this.usage.load((id) => this.facet.containers.get(id) !== undefined),
@@ -522,10 +546,28 @@ export class Extras {
     }
   }
 
+  /** `webNavigation.onCommitted` of a main frame: a tab a rule takes out of its container leaves it now. */
+  async handleCommitted(details: {
+    tabId: number;
+    frameId: number;
+    url: string;
+    transitionType?: string;
+  }): Promise<void> {
+    if (details.frameId !== 0) return;
+    await this.facet.ready;
+    await this.ready;
+    try {
+      await this.engine.handleCommitted(details);
+    } catch (error) {
+      this.facet.log("error", "domain rule failed", String(error));
+    }
+  }
+
   handleCreatedNavigationTarget(details: {
     sourceTabId: number;
     tabId: number;
   }): void {
+    this.windowLinks.add(details.sourceTabId, details.tabId);
     // Known at once, so the first navigation of the tab can wait for it: a link's tab is judged like any other, a popup is not.
     const popup = this.b.tabs
       .get(details.tabId)
@@ -600,6 +642,7 @@ export class Extras {
         this.saved.tabRemoved(tabId, info.isWindowClosing === true, at),
       );
     this.exemptions.forget(tabId);
+    this.windowLinks.forget(tabId);
     this.engine.forgetTab(tabId);
     this.mark.forget(tabId);
     this.badges.forget(tabId);

@@ -7,6 +7,8 @@ import { ExemptionManager } from "./exemption-manager";
 
 function setup(rules: DomainRule[]) {
   const tabs = new Map<number, string | null>();
+  /** Tabs no other window has a reference to: they may leave their container where they stand. */
+  const unlinked = new Set<number>();
   let nextTabId = 100;
   const events: string[] = [];
   const exemptions = new ExemptionManager(new MemoryStorageArea());
@@ -29,6 +31,12 @@ function setup(rules: DomainRule[]) {
       onCreated(fresh);
       return fresh;
     },
+    canLeaveInPlace: (tabId) => unlinked.has(tabId),
+    leaveInPlace: async ({ tabId, url }, onLeft) => {
+      events.push(`leave ${tabId} ${url}`);
+      tabs.set(tabId, null);
+      onLeft();
+    },
     navigate: async (tabId, url) =>
       void events.push(`navigate ${tabId} ${url}`),
     chooseUrl: (url, tabId) => `choose?url=${url}&tab=${tabId}`,
@@ -42,6 +50,7 @@ function setup(rules: DomainRule[]) {
   ) => engine.handleBeforeNavigate({ tabId, frameId: 0, url, ...extra });
   return {
     tabs,
+    unlinked,
     events,
     exemptions,
     engine,
@@ -314,6 +323,40 @@ describe("DomainRuleEngine", () => {
       expect(await nav(1, "https://example.com/")).toBe("moved");
       expect(events).toEqual(["replace 1 -> 100 null https://example.com/"]);
       expect(tabs.get(100)).toBeNull();
+    });
+
+    describe("a tab no other window can hold", () => {
+      const at = (url: string) => ({ tabId: 1, frameId: 0, url });
+
+      it("leaves its container where it stands, once the navigation has committed", async () => {
+        const { nav, events, tabs, unlinked, engine } = setup([plain]);
+        tabs.set(1, "home");
+        unlinked.add(1);
+        expect(await nav(1, "https://example.com/")).toBe("moved");
+        expect(events).toEqual([]); // the old document is still there
+        await engine.handleCommitted(at("https://example.com/"));
+        expect(events).toEqual(["leave 1 https://example.com/"]);
+        // The page loaded again, and later ones, are a plain tab's.
+        expect(await nav(1, "https://example.com/")).toBe("skipped");
+        await engine.handleCommitted(at("https://example.com/"));
+        expect(events).toHaveLength(1);
+      });
+
+      it("stays when a redirect led back to a site of its container, or another navigation took over", async () => {
+        const { nav, events, tabs, unlinked, engine } = setup([
+          { domain: "shop.com", action: "always", containerId: "home" },
+          plain,
+        ]);
+        tabs.set(1, "home");
+        unlinked.add(1);
+        await nav(1, "https://example.com/authorize");
+        await engine.handleCommitted(at("https://shop.com/callback"));
+        await nav(1, "https://example.com/");
+        await nav(1, "https://shop.com/");
+        await engine.handleCommitted(at("https://shop.com/"));
+        expect(events).toEqual([]);
+        expect(tabs.get(1)).toBe("home");
+      });
     });
 
     it("plain: leaves a plain tab alone", async () => {
