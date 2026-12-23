@@ -466,6 +466,25 @@ export class Facet {
     return this.containers.resolve(ref) ?? this.createContainer({ name: ref });
   }
 
+  /**
+   * Forgets every cookie of the container (its logins). Open tabs keep what they have loaded; their next request goes out
+   * without the cookies. Returns how many cookies were removed.
+   */
+  async clearJar(containerId: ContainerId): Promise<number> {
+    await this.ready;
+    if (!this.containers.get(containerId))
+      throw new ContainerError(`no container "${containerId}"`);
+    const jar = this.containers.jar(containerId);
+    const count = jar.size;
+    if (count === 0) return 0;
+    jar.clear();
+    this.containers.touchJar(containerId);
+    if (this.tabs.tabsOf(containerId).length > 0)
+      await this.rules.invalidate(containerId);
+    this.log("info", `${count} cookies cleared from container ${containerId}`);
+    return count;
+  }
+
   getJar(containerId: ContainerId): Cookie[] {
     return this.containers.get(containerId)
       ? this.containers.jar(containerId).all()

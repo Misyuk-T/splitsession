@@ -18,6 +18,7 @@ import { Select } from "../components/Select";
 import { describeError, plural, tabsLabel } from "../format";
 import { IconPlus } from "../icons";
 import { useBridge } from "../useBridge";
+import { ClearCookiesDialog } from "./ClearCookiesDialog";
 import { ContainerRow } from "./ContainerRow";
 import { DeleteDialog } from "./DeleteDialog";
 import { Header } from "./Header";
@@ -59,6 +60,10 @@ export const Popup = () => {
   const { busy, status, say, run } = useStatus();
   const [mode, setMode] = useState<Mode>({ kind: "idle" });
   const [deleting, setDeleting] = useState<ContainerInfo | null>(null);
+  const [clearing, setClearing] = useState<{
+    container: ContainerInfo;
+    cookies: number | null;
+  } | null>(null);
   const [heldOpen, setHeldOpen] = useState(false);
   const [restoredNote, setRestoredNote] = useState<string | null>(null);
 
@@ -258,6 +263,27 @@ export const Popup = () => {
       );
     }, "Could not forget the saved tabs");
 
+  const askClearCookies = (c: ContainerInfo) => {
+    setClearing({ container: c, cookies: null });
+    facetApi
+      .getJar(c.id)
+      .then((jar) =>
+        setClearing((now) =>
+          now?.container.id === c.id ? { ...now, cookies: jar.length } : now,
+        ),
+      )
+      .catch(() => {});
+  };
+
+  const confirmClearCookies = () =>
+    void run(async () => {
+      const target = clearing!.container;
+      const count = await facetApi.clearJar(target.id);
+      setClearing(null);
+      await refresh();
+      say(`Cleared ${plural(count, "cookie")} of “${target.name}”.`);
+    }, "Could not clear the cookies");
+
   const confirmDelete = () =>
     void run(async () => {
       const target = deleting!;
@@ -390,6 +416,7 @@ export const Popup = () => {
               onCancelEdit={() => setMode({ kind: "idle" })}
               onSave={save(c)}
               onForgetSaved={() => void forgetSaved(c)}
+              onClearCookies={() => askClearCookies(c)}
             />
           ))}
         </ul>
@@ -402,6 +429,16 @@ export const Popup = () => {
       >
         {status?.text}
       </div>
+
+      {clearing && (
+        <ClearCookiesDialog
+          container={clearing.container}
+          cookies={clearing.cookies}
+          busy={busy}
+          onCancel={() => setClearing(null)}
+          onConfirm={confirmClearCookies}
+        />
+      )}
 
       {deleting && (
         <DeleteDialog
