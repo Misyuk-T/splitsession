@@ -43,6 +43,14 @@ jobs:
       - name: Unit tests
         run: pnpm test
 
+      - name: Test Codex tab creation
+        env:
+          FACET_EDITION: owl
+        run: pnpm test src/background/{bridge/agent-window,extras-api,isolation/assignments,isolation/tab-opener,tab-retry}.test.ts
+
+      - name: Build Codex extension
+        run: pnpm build:owl
+
       - name: Build Full
         run: pnpm build:full
 

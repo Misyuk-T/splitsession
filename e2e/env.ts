@@ -11,7 +11,9 @@ export const EXTENSION_ID = "hapfikidacgfgnnajkgnaednpgnhmffk";
 export const STORE_ID = "hhodioekcdmhpocjbkjnblmbmchddphf";
 export const EXTENSION_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  "../.output/chrome-mv3",
+  process.env.FACET_EDITION === "owl"
+    ? "../.output/owl/chrome-mv3"
+    : "../.output/chrome-mv3",
 );
 export const at = (host: string, p = "/") => `http://${host}:${TEST_PORT}${p}`;
 /** Address of a page of the extension. */
