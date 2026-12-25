@@ -351,9 +351,9 @@ container, try again with other extensions turned off.
   **Leaving a container for none** is the exception: the tab stays, with its back/forward history, unless a page
   opened it from another tab that is still open, or it opened one (as far as Chrome reports it; such a tab is replaced
   as above, since the other window may hold a reference to its document). The new page loads in the container first,
-  the tab leaves once that page has committed (the old page's last requests still go out as the container), and the
-  page is loaded a second time as the real profile, so its scripts may run twice. A page reached by submitting a form
-  is loaded by its address instead of being sent again, which adds a history entry. Going Back to a site with a rule
+  and once it has committed an empty page takes its place, so that neither it nor the old page is there any more to send
+  a request as the real profile. Then the tab leaves, and the address is loaded a second time, so the page's scripts may
+  run twice. A page reached by submitting a form is loaded by its address instead of being sent again. Going Back to a site with a rule
   is a navigation of a plain tab like any other: the site's rule opens it in a fresh tab of its container (the history
   ends there), and its first request has left with the real profile's cookies (measured), so the site can see the
   address of the container's page, a search for example, from the real profile.

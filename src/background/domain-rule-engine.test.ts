@@ -10,6 +10,8 @@ function setup(rules: DomainRule[]) {
   /** Tabs no other window has a reference to: they may leave their container where they stand. */
   const unlinked = new Set<number>();
   let nextTabId = 100;
+  /** Where a tab went while it was leaving: before (`in`) or after it was out of its container. */
+  const instead = new Map<number, { url: string; still: "in" | "out" }>();
   const events: string[] = [];
   const exemptions = new ExemptionManager(new MemoryStorageArea());
   let clock = 1_000;
@@ -32,10 +34,14 @@ function setup(rules: DomainRule[]) {
       return fresh;
     },
     canLeaveInPlace: (tabId) => unlinked.has(tabId),
-    leaveInPlace: async ({ tabId, url }, onLeft) => {
+    leaveInPlace: async (tabId, url, onLeft) => {
+      const shown = instead.get(tabId);
+      if (shown?.still === "out") tabs.set(tabId, null);
+      if (shown !== undefined) return shown.url;
       events.push(`leave ${tabId} ${url}`);
       tabs.set(tabId, null);
       onLeft();
+      return null;
     },
     navigate: async (tabId, url) =>
       void events.push(`navigate ${tabId} ${url}`),
@@ -51,6 +57,7 @@ function setup(rules: DomainRule[]) {
   return {
     tabs,
     unlinked,
+    instead,
     events,
     exemptions,
     engine,
@@ -301,6 +308,42 @@ describe("DomainRuleEngine", () => {
         expect(await nav(1, "https://example.com/")).toBe("skipped");
         await engine.handleCommitted(at("https://example.com/"));
         expect(events).toHaveLength(1);
+      });
+
+      it("is replaced by a fresh tab when its page could not be taken out, at the address it shows", async () => {
+        const { nav, events, tabs, unlinked, instead, engine } = setup([plain]);
+        tabs.set(1, "home");
+        unlinked.add(1);
+        instead.set(1, { url: "https://example.com/login", still: "in" });
+        await nav(1, "https://example.com/");
+        await engine.handleCommitted(at("https://example.com/"));
+        expect(events).toEqual([
+          "replace 1 -> 100 null https://example.com/login",
+        ]);
+      });
+
+      it("goes where the user went on to while it was leaving, by the rules of that site", async () => {
+        const { nav, events, tabs, unlinked, instead, engine } = setup([
+          always,
+          plain,
+        ]);
+        for (const [tabId, shown] of [
+          [1, "https://example.org/"],
+          [2, "https://github.com/"],
+        ] as const) {
+          tabs.set(tabId, "home");
+          unlinked.add(tabId);
+          await nav(tabId, "https://example.com/");
+          instead.set(tabId, { url: shown, still: "out" });
+          await engine.handleCommitted({
+            ...at("https://example.com/"),
+            tabId,
+          });
+        }
+        expect(events).toEqual([
+          "navigate 1 https://example.org/",
+          "replace 2 -> 100 work https://github.com/",
+        ]);
       });
 
       it("stays when a redirect led back to a site of its container, or another navigation took over", async () => {

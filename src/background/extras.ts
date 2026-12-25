@@ -13,6 +13,7 @@ import { ExemptionManager } from "./exemption-manager";
 import type { Facet } from "./facet";
 import { GroupGuard, type GuardTab } from "./group-guard";
 import { GroupMark, OUTSIDE_GROUP_MESSAGE } from "./group-mark";
+import { blankPage, replaceAddress, watchNavigation } from "./leave-in-place";
 import { RuleStore } from "./rule-store";
 import { SavedTabsRecorder, type SeenTab } from "./saved-tabs-recorder";
 import { SettingsStore } from "./settings-store";
@@ -145,18 +146,24 @@ export class Extras {
         return newTabId;
       },
       canLeaveInPlace: (tabId) => !this.windowLinks.has(tabId),
-      leaveInPlace: async ({ tabId, url, transitionType }, onLeft) => {
+      leaveInPlace: async (tabId, url, onLeft) => {
+        // The page has loaded in the container: it must be gone before the tab is anything else.
+        const instead = await blankPage(b, tabId, url);
+        if (instead !== null) return instead;
+        const watch = watchNavigation(b, tabId);
         // Out of the container's group first: the group guard would take a plain tab in it back into the container.
         const containerId = facet.getTabContainer(tabId);
         if (containerId !== null)
           await this.groups.tabUnassigned(tabId, containerId);
         await facet.assignTab(tabId, null);
-        onLeft();
         await sleep(RULES_LAG_MS);
-        // A reload keeps the history entry, but would send a form again.
-        if (transitionType === "form_submit")
-          await b.tabs.update(tabId, { url });
-        else await b.tabs.reload(tabId);
+        const elsewhere = watch.stop();
+        if (elsewhere !== null) return elsewhere;
+        onLeft();
+        await replaceAddress(b, tabId, url).catch(() =>
+          b.tabs.update(tabId, { url }),
+        );
+        return null;
       },
       navigate: async (tabId, url) => {
         // A rule moving a tab: no service worker of the target may answer the repeated navigation.
@@ -533,7 +540,6 @@ export class Extras {
     tabId: number;
     frameId: number;
     url: string;
-    transitionType?: string;
   }): Promise<void> {
     if (details.frameId !== 0) return;
     await this.facet.ready;
