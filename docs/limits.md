@@ -352,14 +352,8 @@ container, try again with other extensions turned off.
   (a plain tab: the real profile; a tab of another container: that container). Its `Set-Cookie` is not imported into the
   new container, and for a plain tab it may reach the real profile's cookie store. The same hole as `#ctr=`. The "ask"
   rule has it too: the page is requested once before the choose page replaces it.
-- A server-side redirect is judged once the redirected page has committed (`webNavigation.onCommitted`, qualifier
-  `server_redirect`): a navigation to `a.com` that is redirected to a ruled `b.com` is moved to `b.com`'s container, only by
-  the site's own rule (not by `*`), only for a tab that is already in a container (a redirect of a plain tab is left alone, so a
-  sign-in chain that starts outside containers, such as an app behind Cloudflare Access, stays in one jar), and not when the navigation that led to the redirect was left alone on purpose (a
-  placement, `#ctr=`, a popup). The first request, to `a.com`, has left from the old container, and so has the one to `b.com`
-  (the move happens after the response has arrived). A single-sign-on flow that redirects a container tab to a site with a
-  rule for another container is cut the same way. Client-side redirects (`location = …`, meta refresh) are new navigations
-  and are judged before the request.
+- Server-side redirects are not judged: a navigation to `a.com` that is redirected to a ruled `b.com` stays where it is.
+  Client-side redirects (`location = …`, meta refresh) are new navigations and are judged.
 - A deliberate placement exempts its site: a tab put in a container through the popup, `open.html`, the choose page,
   `#ctr=`, or inherited from a container page (popups) is not moved by a rule on its first navigation,
   nor on further navigations within the same site while it stays in that container. Visiting another site ends the
@@ -368,7 +362,7 @@ container, try again with other extensions turned off.
   judged at all during its first five seconds (and keeps the exemption for its first navigation after that), so an OAuth
   popup and its redirect hops cannot be hijacked into another container. A **tab opened by a link** (`target=_blank`,
   `window.open` without features) is judged like any other: a link from a container page to a ruled site opens in the
-  rule's container, also through a redirector such as `l.facebook.com`. The window type is read when the tab is created;
+  rule's container, but not through a redirector such as `l.facebook.com` (a server-side redirect, see above). The window type is read when the tab is created;
   an OAuth flow in a plain tab that goes through a site with a rule for another container, or with no rule under `*`, is moved.
 - Rules are keyed by registrable domain (eTLD+1); a rule for `github.com` covers `gist.github.com` and cannot be
   narrowed to a subdomain. A site is never moved more than four times in ten seconds (loop guard).

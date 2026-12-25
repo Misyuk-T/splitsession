@@ -345,6 +345,7 @@ export function createExtrasApi(
       }
       await place(tabId, containerId);
       // Even when the tab is already where it should be, the navigation that follows is the user's own decision.
+      await extras.engine.noteChoice(tabId);
       extras.exemptions.markSite(tabId, containerId, key);
       // The choose page navigates to `url` next: no service worker of it may answer a container's request.
       if (containerId !== null) await facet.prepareNavigation(String(url));

@@ -459,57 +459,30 @@ test.describe("domain rules", () => {
     ).toBe(A.id);
   });
 
-  test("a server redirect of a container tab to a ruled site is judged: the tab moves into the rule's container", async ({
+  test('"ask" in a tab a link opened asks once: choosing the container it is already in opens the site there', async ({
     facet,
   }) => {
-    const W = await facet.container("Work");
-    const login = await facet.openIn(
-      W.name,
-      at("cdn.localhost", "/login?user=ruled"),
-    );
-    await expect(login.locator("#user")).toHaveText("ruled");
-    await facet.api("setDomainRule", {
-      domain: "cdn.localhost",
-      action: "always",
-      containerId: W.id,
-    });
     const A = await facet.container("A");
-    const original = await facet.openIn(A.name, at("b.localhost", "/whoami"));
-    const page = await followReplacement(facet, original, () =>
-      go(
-        original,
-        at(
-          "a.localhost",
-          `/bounce?to=${encodeURIComponent(at("cdn.localhost", "/whoami"))}`,
-        ),
-      ),
+    const target = at("b.localhost", "/whoami?ask=link");
+    const parent = await facet.openIn(
+      A.name,
+      at("a.localhost", `/link?target=_blank&to=${encodeURIComponent(target)}`),
     );
-    await expect(page.locator("#user")).toHaveText("ruled");
-    expect(await facet.api("getTabContainer", await facet.tabIdOf(page))).toBe(
-      W.id,
-    );
-  });
-
-  test("a server redirect of a plain tab is left alone: a sign-in chain that starts outside containers stays in one jar", async ({
-    facet,
-  }) => {
-    const W = await facet.container("Work");
-    await facet.api("setDomainRule", {
-      domain: "cdn.localhost",
-      action: "always",
-      containerId: W.id,
-    });
-    const tab = await facet.plain(at("b.localhost", "/whoami"));
-    const target = at("cdn.localhost", "/whoami");
-    await go(
-      tab,
-      at("a.localhost", `/bounce?to=${encodeURIComponent(target)}`),
-    );
+    await facet.api("setDomainRule", { domain: "b.localhost", action: "ask" });
+    const opened = facet.ctx.waitForEvent("page");
+    await parent.click("#go");
+    const tab = await opened;
+    facet.adopt(tab);
+    await expect.poll(() => tab.url()).toContain(ext("choose.html"));
+    await tab
+      .getByTestId("choose-container")
+      .filter({ hasText: A.name })
+      .click();
     await expect.poll(() => tab.url()).toBe(target);
-    await new Promise((r) => setTimeout(r, 1_500)); // a move would have started by now
-    expect(tab.isClosed()).toBe(false);
+    await new Promise((r) => setTimeout(r, 1_500)); // a second question would have come by now
+    expect(tab.url()).toBe(target);
     expect(await facet.api("getTabContainer", await facet.tabIdOf(tab))).toBe(
-      null,
+      A.id,
     );
   });
 
