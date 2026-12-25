@@ -5,6 +5,9 @@
  */
 declare const __FULL__: boolean;
 
+/** Use host-selected tab placement and about:blank in the Codex (Owl) build. */
+declare const __OWL__: boolean;
+
 /**
  * `true`: the build contains the DevTools-protocol code ("full hands": trusted input, background screenshots, run_js,
  * console and network capture) and the manifest has `debugger`. `false` in Lite (where `__FULL__` is false too) and in the

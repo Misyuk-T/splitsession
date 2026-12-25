@@ -110,6 +110,14 @@ export class DomainRuleEngine {
     if (child && containerId !== child.container) this.children.delete(tabId);
   }
 
+  /**
+   * The user chose the container of a tab (the choose page). A link's tab is no longer where it is because of its
+   * parent, also when the choice was its parent's container. A popup window stays its parent's.
+   */
+  async noteChoice(tabId: number): Promise<void> {
+    if (!(await this.childIsPopup(tabId))) this.children.delete(tabId);
+  }
+
   forgetTab(tabId: number): void {
     this.actions.delete(tabId);
     this.children.delete(tabId);

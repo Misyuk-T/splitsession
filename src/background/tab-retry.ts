@@ -34,3 +34,26 @@ export async function retryWhileDragging<T>(
   }
   throw last;
 }
+
+/** Only retry a lookup for this newly created ID. Never repeat assignment or tab creation. */
+export async function waitForNewTab<T>(
+  id: number,
+  get: () => Promise<T>,
+  delay: (ms: number) => Promise<void> = sleep,
+): Promise<T> {
+  const waits = [25, 50, 100, 200, 400, 800];
+  for (const ms of waits) {
+    try {
+      return await get();
+    } catch (error) {
+      const message = String((error as Error)?.message ?? error);
+      if (
+        message !== `No tab with id: ${id}.` &&
+        message !== `No tab with id: ${id}`
+      )
+        throw error;
+      await delay(ms);
+    }
+  }
+  return get();
+}

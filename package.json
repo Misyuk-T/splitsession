@@ -19,6 +19,7 @@
     "zip": "wxt zip",
     "zip:full": "wxt zip",
     "zip:lite": "FACET_EDITION=lite wxt zip && node scripts/check-lite.mjs",
+    "build:owl": "FACET_EDITION=owl wxt build",
     "build:store": "FACET_EDITION=store wxt build && node scripts/check-store.mjs",
     "zip:store": "FACET_EDITION=store wxt zip && node scripts/check-store.mjs",
     "check:lite": "node scripts/check-lite.mjs",

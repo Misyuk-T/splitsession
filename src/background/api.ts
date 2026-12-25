@@ -65,6 +65,8 @@ export interface FacetApi {
   /** Diagnostics. */
   getRestoreDebug(): Promise<unknown>;
   getJar(containerId: ContainerId): Promise<Cookie[]>;
+  /** Forgets all cookies of the container; resolves with how many. */
+  clearJar(containerId: ContainerId): Promise<number>;
   getSessionRules(): Promise<unknown[]>;
   getManagedSites(): Promise<string[]>;
   /** Diagnostics: where the content scripts are registered now (only while containers are in use). */
@@ -95,6 +97,7 @@ export const API_METHODS = [
   "flushRestore",
   "getRestoreDebug",
   "getJar",
+  "clearJar",
   "getSessionRules",
   "getManagedSites",
   "getContentScripts",
@@ -148,6 +151,7 @@ export function createApi(
       facet.restore.debugState()
     ),
     getJar: async (id) => (await facet.ready, facet.getJar(id)),
+    clearJar: (id) => facet.clearJar(id),
     getSessionRules,
     getManagedSites: async () => (await facet.ready, facet.swPolicy.sites()),
     getContentScripts: async () => (await facet.ready, facet.scripts.status()),
