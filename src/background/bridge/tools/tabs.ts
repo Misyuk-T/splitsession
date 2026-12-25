@@ -135,7 +135,8 @@ const openTab: ToolHandler = async (c, a, meta) => {
   live(meta);
   const tab = await c.b.tabs.create({
     url: url.href,
-    active: a.active,
+    // Plain tabs bypass TabOpener. Owl rejects the bridge's background default.
+    active: __OWL__ || a.active,
     ...(windowId !== undefined ? { windowId } : {}),
   });
   if (tab.id === undefined)
