@@ -132,13 +132,13 @@ export const TOOLS: readonly ToolSpec[] = [
           type: "boolean",
           default: false,
           description:
-            "Bring the new tab to the front. Default false (opens in the background).",
+            "Bring the new tab to the front. Default false. Codex always opens an active tab.",
         },
         windowId: {
           type: "integer",
           minimum: 0,
           description:
-            "Window to open the tab in. Default: the user's current window (as a background tab), or the agents' window (a separate window made on demand) when the user switched that on. A windowId you pass always wins.",
+            "Window to open the tab in. Default: the user's current window, or the agents' window (a separate window made on demand) when the user switched that on. A windowId you pass always wins.",
         },
         wait,
       },
@@ -157,13 +157,14 @@ export const TOOLS: readonly ToolSpec[] = [
         active: {
           type: "boolean",
           default: false,
-          description: "Bring the new tab to the front. Default false.",
+          description:
+            "Bring the new tab to the front. Default false. Codex always opens an active tab.",
         },
         windowId: {
           type: "integer",
           minimum: 0,
           description:
-            "Window to open the tab in. Default: the user's current window (as a background tab), or the agents' window (a separate window made on demand) when the user switched that on. A windowId you pass always wins.",
+            "Window to open the tab in. Default: the user's current window, or the agents' window (a separate window made on demand) when the user switched that on. A windowId you pass always wins.",
         },
         wait,
       },

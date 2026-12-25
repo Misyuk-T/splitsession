@@ -234,6 +234,23 @@ describe("open_tab and open_in_container with the agents' window", () => {
     return { router, b, facet, flag };
   }
 
+  it.each([undefined, false, true])(
+    "open_tab respects host placement with active=%s",
+    async (active) => {
+      const { router, b } = routed(false);
+      const url = "https://a.test/";
+      await router.run(
+        "open_tab",
+        { url, wait: false, ...(active === undefined ? {} : { active }) },
+        {},
+      );
+      expect(b.tabs.create).toHaveBeenCalledExactlyOnceWith({
+        url,
+        active: __OWL__ || active === true,
+      });
+    },
+  );
+
   it("open_tab lands in the agents' window, and the next one joins it", async () => {
     const { router, b } = routed();
     await router.run("open_tab", { url: "https://a.test/", wait: false }, {});

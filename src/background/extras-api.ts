@@ -16,6 +16,7 @@ import {
 } from "../core";
 import { ContainerError } from "../engine/storage/container-store";
 import type { StorageAreaLike } from "../engine/storage/storage-area";
+import { removeIfUnchanged } from "./isolation/new-tab";
 import type { FacetApi } from "./api";
 import type { Extras } from "./extras";
 import type { ContainerInfo, Facet } from "./facet";
@@ -126,9 +127,10 @@ export function createExtrasApi(
   const place = async (
     tabId: number,
     containerId: ContainerId | null,
+    requireBlank = false,
   ): Promise<void> => {
     await ready();
-    await facet.assignTab(tabId, containerId); // no reload here: the mark must be in place before the page restarts
+    await facet.assignTab(tabId, containerId, { requireBlank }); // no reload here: the mark must be in place before the page restarts
     extras.exemptions.markPlacement(tabId, containerId);
   };
 
@@ -293,26 +295,27 @@ export function createExtrasApi(
       await ready();
       const container = facet.containers.resolve(containerId);
       if (!container) throw new ContainerError(`no container "${containerId}"`);
-      let tab;
-      try {
-        tab = await facet.trackOwnCreation(
-          b.tabs.create({ url: "chrome://newtab/", active: true }),
-        );
-      } catch {
-        tab = await facet.trackOwnCreation(
-          b.tabs.create({ url: "about:blank", active: true }),
-        );
-      }
+      // Owl can accept chrome://newtab/ and then fail to load its internal page.
+      const create = async (url: string) => ({
+        tab: await facet.trackPopupCreation(
+          b.tabs.create({ url, active: true }),
+        ),
+        initialUrl: url,
+      });
+      const { tab, initialUrl } = __OWL__
+        ? await create("about:blank")
+        : await create("chrome://newtab/").catch(() => create("about:blank"));
       if (tab.id === undefined) throw new ContainerError("tab creation failed");
+      const id = tab.id;
       try {
-        await place(tab.id, container.id);
+        await place(id, container.id, __OWL__);
       } catch (error) {
-        await b.tabs.remove(tab.id).catch(() => {});
+        await removeIfUnchanged(b.tabs, id, initialUrl);
         throw error;
       } finally {
-        facet.ownTabDone(tab.id);
+        facet.ownTabDone(id);
       }
-      return tab.id;
+      return id;
     },
 
     applyChoice: async ({ tabId, url, containerId, remember }) => {
@@ -345,6 +348,7 @@ export function createExtrasApi(
       }
       await place(tabId, containerId);
       // Even when the tab is already where it should be, the navigation that follows is the user's own decision.
+      await extras.engine.noteChoice(tabId);
       extras.exemptions.markSite(tabId, containerId, key);
       // The choose page navigates to `url` next: no service worker of it may answer a container's request.
       if (containerId !== null) await facet.prepareNavigation(String(url));

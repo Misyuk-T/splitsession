@@ -80,9 +80,6 @@ export class DomainRuleEngine {
   /** Tabs that leave their container once the navigation under way has committed (`handleCommitted`). */
   private readonly leaving = new Set<number>();
 
-  /** Tabs whose latest navigation was left alone on purpose (a marker, a placement, a popup's first moments): a server redirect of it is too. */
-  private readonly shielded = new Set<number>();
-
   private readonly now: () => number;
 
   constructor(
@@ -120,12 +117,19 @@ export class DomainRuleEngine {
     if (child && containerId !== child.container) this.children.delete(tabId);
   }
 
+  /**
+   * The user chose the container of a tab (the choose page). A link's tab is no longer where it is because of its
+   * parent, also when the choice was its parent's container. A popup window stays its parent's.
+   */
+  async noteChoice(tabId: number): Promise<void> {
+    if (!(await this.childIsPopup(tabId))) this.children.delete(tabId);
+  }
+
   forgetTab(tabId: number): void {
     this.actions.delete(tabId);
     this.children.delete(tabId);
     this.moving.delete(tabId);
     this.leaving.delete(tabId);
-    this.shielded.delete(tabId);
   }
 
   /**
@@ -159,20 +163,8 @@ export class DomainRuleEngine {
     }
   }
 
-  /**
-   * The main frame of a tab committed a page it reached through a server redirect (`transitionQualifiers` has
-   * `server_redirect`): `onBeforeNavigate` saw only the address the redirect started from. Only the site's own rules apply
-   * to it, not `*`, and a navigation that was left alone on purpose keeps its redirect alone too.
-   */
-  handleServerRedirect(
-    details: NavigationDetails,
-  ): Promise<"moved" | "asked" | "skipped"> {
-    return this.handleBeforeNavigate(details, true);
-  }
-
   async handleBeforeNavigate(
     details: NavigationDetails,
-    redirected = false,
   ): Promise<"moved" | "asked" | "skipped"> {
     const { tabId, frameId, url } = details;
     if (
@@ -186,11 +178,7 @@ export class DomainRuleEngine {
     if (site === null) return "skipped";
 
     const childOfPopup = await this.childIsPopup(tabId);
-    if (redirected && this.shielded.has(tabId)) return "skipped";
-    if (!redirected) {
-      this.shielded.delete(tabId);
-      this.leaving.delete(tabId);
-    }
+    this.leaving.delete(tabId);
 
     // An explicit `#ctr=` marker SplitSession honours wins over any rule, now and for the navigation SplitSession repeats without
     // it. A marker SplitSession ignores is just part of the URL.
@@ -198,7 +186,6 @@ export class DomainRuleEngine {
       const container = await this.deps.markerContainer(details);
       if (container !== null) {
         this.exemptions.markPlacement(tabId, container);
-        this.shielded.add(tabId);
         return "skipped";
       }
     }
@@ -209,10 +196,6 @@ export class DomainRuleEngine {
     if (this.moving.has(tabId)) return "skipped";
 
     const current = this.deps.containerOf(tabId);
-    // A redirect of a plain tab is left alone: a single sign-on chain that starts outside containers (an app behind
-    // Cloudflare Access, a login through GitHub) keeps its cookies in one jar, and a move after the response has arrived
-    // would repeat a single-use request from another one.
-    if (redirected && current === null) return "skipped";
     const child = this.children.get(tabId);
     // A tab opened by a container page is its parent's business for its first moments (OAuth popups!): while it is
     // being assigned the parent's container (the registry already says so before the placement event fires) and
@@ -222,10 +205,7 @@ export class DomainRuleEngine {
     if (child) {
       const age = this.now() - child.at;
       if (age <= CHILD_GRACE_MS && childOfPopup) {
-        if (current === null || inParentsContainer) {
-          this.shielded.add(tabId);
-          return "skipped";
-        }
+        if (current === null || inParentsContainer) return "skipped";
       } else if (age > CHILD_GRACE_MS && !inParentsContainer)
         this.children.delete(tabId);
     }
@@ -235,9 +215,7 @@ export class DomainRuleEngine {
       child !== undefined && inParentsContainer && !childOfPopup;
     const exempt = this.exemptions.check(tabId, current, site) && !inherited;
     const rule = findRule(this.deps.rules(), url);
-    if (exempt) this.shielded.add(tabId);
     if (!rule || exempt) return "skipped";
-    if (redirected && isFallbackRule(rule)) return "skipped";
     // The fallback rule leaves a popup window alone for as long as it stays in its parent's container: a login in it
     // takes longer than the grace period, and replacing the popup would cut its `window.opener`.
     if (inParentsContainer && childOfPopup && isFallbackRule(rule))

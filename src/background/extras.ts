@@ -528,24 +528,6 @@ export class Extras {
     }
   }
 
-  /** `webNavigation.onCommitted` of a main frame that a server redirect led to: the redirect's target is judged like a navigation. */
-  async handleServerRedirect(details: {
-    tabId: number;
-    frameId: number;
-    url: string;
-    documentLifecycle?: string;
-    timeStamp?: number;
-  }): Promise<void> {
-    if (details.frameId !== 0) return;
-    await this.facet.ready;
-    await this.ready;
-    try {
-      await this.engine.handleServerRedirect(details);
-    } catch (error) {
-      this.facet.log("error", "domain rule failed", String(error));
-    }
-  }
-
   /** `webNavigation.onCommitted` of a main frame: a tab a rule takes out of its container leaves it now. */
   async handleCommitted(details: {
     tabId: number;

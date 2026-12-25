@@ -16,8 +16,6 @@ export function registerExtrasListeners(
   on(nav.onCommitted, (d) => {
     if (d.frameId === 0) extras.handleTabRefresh(d.tabId);
     void extras.handleCommitted(d);
-    if (d.frameId === 0 && d.transitionQualifiers?.includes("server_redirect"))
-      void extras.handleServerRedirect(d);
   });
   on(b.tabs.onCreated, (tab) => {
     extras.handleTabCreated(tab);

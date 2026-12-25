@@ -229,6 +229,31 @@ describe("DomainRuleEngine", () => {
       expect(events).toEqual(["replace 2 -> 100 null https://example.com/"]);
     });
 
+    it("`ask` asks once: a choice of the parent's container counts like any other", async () => {
+      const { nav, events, tabs, engine, exemptions } = setup([ask]);
+      tabs.set(1, "home");
+      engine.noteChildOfContainerTab(2, 1, link);
+      tabs.set(2, "home");
+      expect(await nav(2, "https://www.reddit.com/")).toBe("asked");
+      await engine.noteChoice(2);
+      exemptions.markSite(2, "home", "reddit.com");
+      expect(await nav(2, "https://www.reddit.com/")).toBe("skipped");
+      expect(events).toHaveLength(1);
+    });
+
+    it("a choice does not take a popup window from its parent", async () => {
+      const { nav, events, tabs, engine, tick } = setup([
+        { domain: "*", action: "plain" },
+      ]);
+      tabs.set(1, "home");
+      engine.noteChildOfContainerTab(2, 1);
+      tabs.set(2, "home");
+      tick(60_000);
+      await engine.noteChoice(2);
+      expect(await nav(2, "https://sso.example/")).toBe("skipped");
+      expect(events).toEqual([]);
+    });
+
     it("a popup window is still not judged in its first moments", async () => {
       const { nav, events, tabs, engine } = setup([always]);
       tabs.set(1, "home");
@@ -236,70 +261,6 @@ describe("DomainRuleEngine", () => {
       tabs.set(2, "home");
       expect(await nav(2, "https://github.com/login/oauth")).toBe("skipped");
       expect(events).toEqual([]);
-    });
-  });
-
-  describe("a server redirect", () => {
-    const toWork = (url: string) => ({ tabId: 2, frameId: 0, url });
-
-    it("is judged by the rule of the site it leads to", async () => {
-      const { nav, events, tabs, engine } = setup([
-        { domain: "facebook.com", action: "always", containerId: "fb" },
-        always,
-      ]);
-      tabs.set(1, "fb");
-      engine.noteChildOfContainerTab(2, 1, Promise.resolve(false));
-      tabs.set(2, "fb");
-      expect(await nav(2, "https://l.facebook.com/l.php")).toBe("skipped");
-      expect(
-        await engine.handleServerRedirect(toWork("https://github.com/x")),
-      ).toBe("moved");
-      expect(events).toEqual(["replace 2 -> 100 work https://github.com/x"]);
-    });
-
-    it("of a plain tab is left alone: a sign-in chain that starts outside containers stays in one jar", async () => {
-      const { nav, events, engine } = setup([always]);
-      expect(await nav(2, "https://sso.example/")).toBe("skipped");
-      expect(
-        await engine.handleServerRedirect(toWork("https://github.com/")),
-      ).toBe("skipped");
-      expect(events).toEqual([]);
-    });
-
-    it("is not judged by `*`", async () => {
-      const { nav, events, tabs, engine } = setup([
-        { domain: "*", action: "plain" },
-      ]);
-      tabs.set(2, "home");
-      expect(await nav(2, "https://a.example/")).toBe("moved");
-      events.length = 0;
-      tabs.set(2, "home");
-      expect(
-        await engine.handleServerRedirect(toWork("https://b.example/")),
-      ).toBe("skipped");
-      expect(events).toEqual([]);
-    });
-
-    it("stays alone when the navigation it belongs to was left alone on purpose", async () => {
-      const { nav, events, tabs, engine, exemptions } = setup([always]);
-      tabs.set(2, "home");
-      exemptions.markPlacement(2, "home");
-      expect(await nav(2, "https://a.example/")).toBe("skipped");
-      expect(
-        await engine.handleServerRedirect(toWork("https://github.com/")),
-      ).toBe("skipped");
-      expect(events).toEqual([]);
-      // The next navigation of the tab is judged again.
-      expect(await nav(2, "https://github.com/")).toBe("moved");
-    });
-
-    it("is judged when the navigation it belongs to was not exempt", async () => {
-      const { nav, tabs, engine } = setup([always]);
-      tabs.set(2, "home");
-      expect(await nav(2, "https://a.example/")).toBe("skipped");
-      expect(
-        await engine.handleServerRedirect(toWork("https://github.com/")),
-      ).toBe("moved");
     });
   });
 
