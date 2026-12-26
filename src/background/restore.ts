@@ -344,8 +344,11 @@ export class TabRestore {
     return this.held.size;
   }
 
-  heldIds(): number[] {
-    return [...this.held.keys()];
+  /** The waiting tabs, or those of them that may be the container's. */
+  heldIds(containerId?: ContainerId): number[] {
+    return [...this.held.values()]
+      .filter((h) => !containerId || h.candidates.includes(containerId))
+      .map((h) => h.tabId);
   }
 
   /** The address a tab shows or stands for: a waiting tab sits on SplitSession's own page, which carries the address. */

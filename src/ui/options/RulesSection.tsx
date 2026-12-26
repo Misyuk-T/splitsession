@@ -31,6 +31,14 @@ const SSO_OPTIONS = [
   { value: "60s", label: "Sign-in provider: clear 60 seconds after leaving" },
 ];
 
+const SSO_SHORT: Record<SsoClear, string> = {
+  keep: "keeps the session",
+  tab: "cleared when the tab closes",
+  container: "cleared when the container closes",
+  "15s": "cleared after 15 seconds",
+  "60s": "cleared after 60 seconds",
+};
+
 const ACTIONS = [
   { value: "always", label: "Always open in a container" },
   { value: "ask", label: "Ask me every time" },
@@ -239,6 +247,14 @@ export const RulesSection = ({
             {existing ? "Replace rule" : "Add rule"}
           </Button>
         </div>
+        {needsContainer && !fallback && sso !== SSO_NONE && sso !== "keep" && (
+          <p class="fx-field__hint">
+            Once a page in another container has taken a tab to this site, the
+            site’s cookies are cleared there afterwards. That also signs out an
+            account of your own in that container: choose “keep the session” if
+            you use a second account of this site.
+          </p>
+        )}
         {error && (
           <p class="fx-notice fx-notice--error" role="alert">
             {error}
@@ -288,6 +304,7 @@ export const RulesSection = ({
                       ) : (
                         "a container that no longer exists"
                       )}
+                      {rule.sso && `, ${SSO_SHORT[rule.sso]}`}
                     </>
                   )}
                 </span>

@@ -7,6 +7,10 @@ interface Entry {
   site: string | null;
   /** The tab's next main-frame navigation, whatever its site, is part of the placement. */
   next: boolean;
+  /** A page of the container opened the tab: it is there with its parent, not because the user put it there. */
+  inherited?: boolean;
+  /** Of an inherited tab: is it a popup window (a sign-in may go on in it for long)? Undefined: not known yet. */
+  popup?: boolean;
 }
 
 export type SerializedExemptions = Record<string, Entry>;
@@ -48,12 +52,50 @@ export class Exemptions {
     const entry = this.tabs.get(tabId);
     if (!entry) return false;
     if (entry.container !== container || (entry.site !== site && !entry.next)) {
-      this.tabs.delete(tabId);
+      if (entry.inherited && entry.container === container)
+        entry.site = null; // still its parent's
+      else this.tabs.delete(tabId);
       return false;
     }
     entry.site = site;
     entry.next = false;
     return true;
+  }
+
+  /** A page opened the tab in its own container. Holds until the tab changes container or is forgotten. */
+  markInherited(tabId: number, container: ContainerId): void {
+    this.entryFor(tabId, container).inherited = true;
+  }
+
+  /** What kind of window an inherited tab is in. */
+  markPopup(tabId: number, container: ContainerId, popup: boolean): void {
+    const entry = this.tabs.get(tabId);
+    if (entry?.inherited && entry.container === container) entry.popup = popup;
+  }
+
+  /** The tabs a page opened in its own container, and still in it as far as is known here. */
+  inherited(): Array<{
+    tabId: number;
+    container: ContainerId;
+    popup: boolean;
+  }> {
+    return [...this.tabs].flatMap(([tabId, { container, inherited, popup }]) =>
+      inherited && container !== null
+        ? [{ tabId, container, popup: popup ?? true }]
+        : [],
+    );
+  }
+
+  /** Is the tab on `site` because it was placed there? Changes nothing, unlike `check`. */
+  isPlaced(
+    tabId: number,
+    container: ContainerId | null,
+    site: string,
+  ): boolean {
+    const entry = this.tabs.get(tabId);
+    return (
+      entry?.container === container && entry.site === site && !entry.inherited
+    );
   }
 
   /** Tab ID replaced by another (prerender swap). */
