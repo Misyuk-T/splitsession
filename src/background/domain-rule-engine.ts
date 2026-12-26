@@ -36,6 +36,18 @@ export interface RuleEngineDeps {
     url: string,
     onCreated: (newTabId: number) => void,
   ): Promise<number>;
+  /** May the tab leave its container where it stands (no other window can hold a reference to its document)? */
+  canLeaveInPlace(tabId: number): boolean;
+  /**
+   * Takes the page at `url` out of the tab, then the tab out of its container, and loads the address again. `onLeft` runs
+   * before that. Resolves with null, or with another address the tab went to meanwhile: it is still in its container
+   * when the page could not be taken out (`url`, or the page that came instead), and out of it when the user went on.
+   */
+  leaveInPlace(
+    tabId: number,
+    url: string,
+    onLeft: () => void,
+  ): Promise<string | null>;
   navigate(tabId: number, url: string): Promise<void>;
   chooseUrl(url: string, tabId: number): string;
   log(level: "info" | "warn" | "error", message: string, data?: unknown): void;
@@ -54,7 +66,8 @@ export interface NavigationDetails {
  * Domain rules (Firefox "Always open in" / "Ask"): when the main frame of a tab starts a navigation to a site that has
  * a rule, move the tab into the right container (the address is opened in a fresh tab of the container and the old
  * tab is closed, like Firefox's Multi-Account Containers: a tab that stays alive keeps its `window.opener`, and the
- * opener could then read the container's cookies and storage) or send it to the choose page.
+ * opener could then read the container's cookies and storage) or send it to the choose page. A tab that only leaves its
+ * container stays, with its history, when no other window can hold it (`handleCommitted`).
  *
  * Loop safety: the new tab is placed in the container before it navigates, so its navigation finds it in the right
  * container (decision "none"); every deliberate placement exempts the next navigation (see `Exemptions`); and a
@@ -69,6 +82,9 @@ export class DomainRuleEngine {
     number,
     { container: ContainerId; at: number; popup: Promise<boolean> }
   >();
+
+  /** Tabs that leave their container once the navigation under way has committed (`handleCommitted`). */
+  private readonly leaving = new Set<number>();
 
   private readonly now: () => number;
 
@@ -119,10 +135,54 @@ export class DomainRuleEngine {
     this.actions.delete(tabId);
     this.children.delete(tabId);
     this.moving.delete(tabId);
+    this.leaving.delete(tabId);
   }
 
+  /**
+   * The main frame of a tab committed a page. A tab on its way out of its container leaves now, and not before: until
+   * the old document is gone its last requests (a `sendBeacon` as it unloads) must go out as the container. The page that
+   * committed has loaded in the container too and goes the same way. The tab stays, and with it its back/forward
+   * history; the address is loaded a second time, as the real profile.
+   */
+  async handleCommitted(details: NavigationDetails): Promise<void> {
+    const { tabId, url } = details;
+    if (!this.leaving.delete(tabId) || this.moving.has(tabId)) return;
+    const site = ruleKeyOf(url);
+    const decision = decideRule(
+      findRule(this.deps.rules(), url),
+      this.deps.containerOf(tabId),
+    );
+    // A server redirect may have led back to a site that belongs in the container.
+    if (
+      site === null ||
+      decision.kind !== "move" ||
+      decision.containerId !== null
+    )
+      return;
+    this.deps.log("info", `domain rule: ${site} -> no container, same tab`);
+    this.moving.add(tabId);
+    let shown: string | null;
+    try {
+      shown = await this.deps.leaveInPlace(tabId, url, () =>
+        this.exemptions.markSite(tabId, null, site),
+      );
+    } finally {
+      this.moving.delete(tabId);
+    }
+    if (shown === null) return;
+    const outcome = await this.handleBeforeNavigate(
+      { ...details, url: shown },
+      false,
+    );
+    // The request may have left while the tab was still changing hands.
+    if (outcome === "skipped" && this.deps.containerOf(tabId) === null)
+      await this.deps.navigate(tabId, shown);
+  }
+
+  /** `inPlace`: may a tab that leaves its container stay (false: that was tried)? */
   async handleBeforeNavigate(
     details: NavigationDetails,
+    inPlace = true,
   ): Promise<"moved" | "asked" | "skipped"> {
     const { tabId, frameId, url } = details;
     if (
@@ -136,6 +196,7 @@ export class DomainRuleEngine {
     if (site === null) return "skipped";
 
     const childOfPopup = await this.childIsPopup(tabId);
+    this.leaving.delete(tabId);
 
     // An explicit `#ctr=` marker SplitSession honours wins over any rule, now and for the navigation SplitSession repeats without
     // it. A marker SplitSession ignores is just part of the URL.
@@ -197,6 +258,15 @@ export class DomainRuleEngine {
         this.moving.delete(tabId);
       }
       return "asked";
+    }
+
+    if (
+      decision.containerId === null &&
+      inPlace &&
+      this.deps.canLeaveInPlace(tabId)
+    ) {
+      this.leaving.add(tabId);
+      return "moved";
     }
 
     this.deps.log(
