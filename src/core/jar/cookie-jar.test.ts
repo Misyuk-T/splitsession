@@ -531,3 +531,35 @@ describe("JSON round trip", () => {
     expect(names(restored.all())).toEqual(["good"]);
   });
 });
+
+describe("removeSite", () => {
+  it("removes the cookies of a site and its subdomains, and nothing else", () => {
+    const make = (domain: string, name: string) => ({
+      name,
+      value: "v",
+      domain,
+      hostOnly: !domain.startsWith("."),
+      path: "/",
+      secure: false,
+      httpOnly: false,
+      sameSite: "lax" as const,
+      partitioned: false,
+      partitionKey: null,
+      expires: null,
+      creationTime: 1,
+    });
+    const jar = new CookieJar([
+      make(".google.com", "SID"),
+      make("accounts.google.com", "ACCOUNT"),
+      make("google.com.evil.example", "X"),
+      make("shop.example", "cart"),
+    ]);
+    expect(jar.removeSite("google.com")).toBe(2);
+    expect(
+      jar
+        .all()
+        .map((c) => c.name)
+        .sort(),
+    ).toEqual(["X", "cart"]);
+  });
+});

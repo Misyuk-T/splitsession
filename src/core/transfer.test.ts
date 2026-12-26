@@ -85,6 +85,20 @@ describe("rules older builds cannot read", () => {
     expect(JSON.stringify(file.rules)).not.toContain("*");
   });
 
+  it("keep the single sign-on flag, under moreRules", () => {
+    const sso = {
+      domain: "apple.com",
+      action: "always" as const,
+      containerId: "work1",
+      sso: "60s" as const,
+    };
+    const file = buildExport({ containers, rules: [...rules, sso] });
+    expect(file.rules).toEqual(rules);
+    expect(file.moreRules).toEqual([sso]);
+    const parsed = parseExport(JSON.stringify(file));
+    expect(parsed.ok && parsed.file.rules).toContainEqual(sso);
+  });
+
   it("are read back together with the others", () => {
     const file = buildExport({ containers, rules: [...rules, ...more] });
     const parsed = parseExport(JSON.stringify(file));

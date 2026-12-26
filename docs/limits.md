@@ -352,23 +352,51 @@ container, try again with other extensions turned off.
   (a plain tab: the real profile; a tab of another container: that container). Its `Set-Cookie` is not imported into the
   new container, and for a plain tab it may reach the real profile's cookie store. The same hole as `#ctr=`. The "ask"
   rule has it too: the page is requested once before the choose page replaces it.
-- Server-side redirects are not judged: a navigation to `a.com` that is redirected to a ruled `b.com` stays where it is.
+- Server-side redirects are not judged: a navigation to `a.com` that is redirected to a ruled `b.com` stays where it is,
+  as it may be a step of a sign-in. Two exceptions, both after the page has answered: a tab that a link in a
+  container tab just opened (a link in a plain tab may lead to a sign-in chain outside containers) follows the rule of the site it ends at (not `*`), which is how links on facebook.com work (`l.facebook.com`), and a typed
+  address of a sign-in provider may redirect within the provider's site. An app that opens its sign-in in a new tab
+  through a redirect is cut by an ordinary rule for the provider: mark the provider as one. A link that works only once
+  (a magic link behind a mail tracker) is used up before its tab moves, and may then say that it has expired; if it signed
+  you in, that login is in the container the link was in.
   Client-side redirects (`location = …`, meta refresh) are new navigations and are judged.
 - A deliberate placement exempts its site: a tab put in a container through the popup, `open.html`, the choose page,
-  `#ctr=`, or inherited from a container page (popups, `target=_blank`) is not moved by a rule on its first navigation,
+  `#ctr=`, or inherited from a container page (popups) is not moved by a rule on its first navigation,
   nor on further navigations within the same site while it stays in that container. Visiting another site ends the
   exemption, so coming back to the first site is a new visit and the rules apply.
-  A **tab opened by a container page** is not judged at all during its first five seconds (and keeps the exemption for
-  its first navigation after that), so an OAuth popup and its redirect hops cannot be hijacked into another
-  container; the cost is that a link from a container page to a ruled site opens in the page's container, not the
-  rule's.
+  A **popup window opened by a container page** (`window.open` with window features, the shape of an OAuth popup) is not
+  judged at all during its first five seconds (and keeps the exemption for its first navigation after that), so an OAuth
+  popup and its redirect hops cannot be hijacked into another container. A **tab opened by a link** (`target=_blank`,
+  `window.open` without features) is judged like any other: a link from a container page to a ruled site opens in the
+  rule's container, also through a redirector such as `l.facebook.com` (see above). The window type is read when the tab is created;
+  an OAuth flow in a plain tab that goes through a site with a rule for another container, or with no rule under `*`, is moved.
 - Rules are keyed by registrable domain (eTLD+1); a rule for `github.com` covers `gist.github.com` and cannot be
   narrowed to a subdomain. A site is never moved more than four times in ten seconds (loop guard).
+- **Single sign-on providers.** An `always` rule can be marked as a sign-in provider (not for `*`). A tab that gets to such a site
+  from a page (a link, a form, a redirect, a popup) stays where it is, and so does what follows the hop; only a navigation the
+  user starts (typed address, address-bar suggestion, bookmark; `onCommitted`, transition type `typed`, `auto_bookmark`,
+  `generated`, `keyword`, `keyword_generated`, `start_page`) moves the tab into the rule's container, after the first
+  request has left from where the tab was. The browser does not tell before the request which of the two it is, so a link
+  you click yourself to a provider's site (a "My Apple ID" link) stays where it is as well. The provider's session is in
+  the container the tab is in: a page in that container with an embedded script of the provider can see it, unless the rule
+  clears it. A provider rule has one of five settings: keep the session; clear when the tab that visited it closes; clear
+  when the container has no tab left; clear 15 or 60 seconds after the last tab left the provider. Clearing removes the
+  provider's cookies (its site and subdomains) from the jar of every container but the rule's own; it does not log the
+  provider out (its server session lives on until it expires), and a page that is still open on the provider's site
+  keeps what it has loaded. A visit you
+  start yourself (a typed address, a tab opened in that container for it) does not count as a sign-in, but once a page has
+  taken a tab to the provider, everything of the provider in that container is cleared, also a second account of yours:
+  use "keep the session" for a provider you have one of. A provider that signs you in without showing a page (a redirect
+  there and straight back), or that is only embedded in a page, is not noticed, so its cookies stay. A restart of the
+  worker changes nothing, except that a wait of 15 or 60 seconds it slept through ends when it wakes. A return
+  to the provider ends the wait when it starts at the provider's own address, not when another site redirects there. After a restart of
+  the browser or an update of SplitSession, a session is cleared once the container's tabs of that moment are closed
+  ("tab", "container"), or 15 or 60 seconds later.
 - Rules for a container that is deleted are deleted with it.
 - **The `*` rule** (optional, one, always applied last, only when the site has no rule of its own) opens every other site in
   a container or outside containers (`plain`), so a container tab that goes anywhere else is replaced by a fresh tab like
   any other move; without it a site without a rule stays where it is. A tab that was placed on purpose keeps its
-  exemption (see above), and a tab opened by a container page is not moved by `*` while it stays in its parent's container
+  exemption (see above), and a popup window opened by a container page is not moved by `*` while it stays in its parent's container
   (a login in a popup outlasts the five seconds). Any other cross-site hop of a container tab, including a client-side
   step of a single sign-on flow in the same tab, is moved, and the session in it may break. The request that
   triggers a move has already left as the old tab: measured on the e2e stand, a container tab going to a site whose

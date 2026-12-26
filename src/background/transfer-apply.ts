@@ -116,6 +116,7 @@ export async function importData(
             domain: rule.domain,
             action: "always",
             containerId: local.get(rule.containerId!),
+            ...(rule.sso !== undefined ? { sso: rule.sso } : {}),
           };
     await rules.set(mapped);
   }

@@ -44,6 +44,28 @@ export class ExemptionManager {
     return exempt;
   }
 
+  markInherited(tabId: number, container: ContainerId): void {
+    this.book.markInherited(tabId, container);
+    this.persist();
+  }
+
+  markPopup(tabId: number, container: ContainerId, popup: boolean): void {
+    this.book.markPopup(tabId, container, popup);
+    this.persist();
+  }
+
+  inherited(): ReturnType<Exemptions["inherited"]> {
+    return this.book.inherited();
+  }
+
+  isPlaced(
+    tabId: number,
+    container: ContainerId | null,
+    site: string,
+  ): boolean {
+    return this.book.isPlaced(tabId, container, site);
+  }
+
   move(from: number, to: number): void {
     if (!this.book.has(from)) return;
     this.book.move(from, to);
