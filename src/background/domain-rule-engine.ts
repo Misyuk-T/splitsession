@@ -67,7 +67,7 @@ export class DomainRuleEngine {
   private readonly moving = new Set<number>();
   private readonly children = new Map<
     number,
-    { container: ContainerId; at: number }
+    { container: ContainerId; at: number; popup: Promise<boolean> }
   >();
 
   private readonly now: () => number;
@@ -79,11 +79,23 @@ export class DomainRuleEngine {
     this.now = deps.now ?? Date.now;
   }
 
-  /** A page of a container tab opened `child`: the engine's own copy of the inheritance, to close the race with it. */
-  noteChildOfContainerTab(child: number, parent: number): void {
+  /**
+   * A page of a container tab opened `child`: the engine's own copy of the inheritance, to close the race with it.
+   * `popup` says whether the child is a popup window (an OAuth popup keeps its parent's container for its first moments);
+   * a tab opened by a link is judged like any other. Until it is known the child counts as a popup.
+   */
+  noteChildOfContainerTab(
+    child: number,
+    parent: number,
+    popup: Promise<boolean> = Promise.resolve(true),
+  ): void {
     const container = this.deps.containerOf(parent);
     if (container !== null)
-      this.children.set(child, { container, at: this.now() });
+      this.children.set(child, {
+        container,
+        at: this.now(),
+        popup: popup.catch(() => true),
+      });
   }
 
   /**
@@ -93,6 +105,14 @@ export class DomainRuleEngine {
   noteTabAssigned(tabId: number, containerId: ContainerId | null): void {
     const child = this.children.get(tabId);
     if (child && containerId !== child.container) this.children.delete(tabId);
+  }
+
+  /**
+   * The user chose the container of a tab (the choose page). A link's tab is no longer where it is because of its
+   * parent, also when the choice was its parent's container. A popup window stays its parent's.
+   */
+  async noteChoice(tabId: number): Promise<void> {
+    if (!(await this.childIsPopup(tabId))) this.children.delete(tabId);
   }
 
   forgetTab(tabId: number): void {
@@ -114,6 +134,8 @@ export class DomainRuleEngine {
       return "skipped";
     const site = ruleKeyOf(url);
     if (site === null) return "skipped";
+
+    const childOfPopup = await this.childIsPopup(tabId);
 
     // An explicit `#ctr=` marker SplitSession honours wins over any rule, now and for the navigation SplitSession repeats without
     // it. A marker SplitSession ignores is just part of the URL.
@@ -139,17 +161,22 @@ export class DomainRuleEngine {
       child !== undefined && current === child.container;
     if (child) {
       const age = this.now() - child.at;
-      if (age <= CHILD_GRACE_MS) {
+      if (age <= CHILD_GRACE_MS && childOfPopup) {
         if (current === null || inParentsContainer) return "skipped";
-      } else if (!inParentsContainer) this.children.delete(tabId);
+      } else if (age > CHILD_GRACE_MS && !inParentsContainer)
+        this.children.delete(tabId);
     }
 
-    const exempt = this.exemptions.check(tabId, current, site);
+    // The placement that gave a link's tab its parent's container is not a deliberate choice about the site it goes to.
+    const inherited =
+      child !== undefined && inParentsContainer && !childOfPopup;
+    const exempt = this.exemptions.check(tabId, current, site) && !inherited;
     const rule = findRule(this.deps.rules(), url);
     if (!rule || exempt) return "skipped";
-    // The fallback rule leaves such a tab alone for as long as it stays in its parent's container: a login in a popup
+    // The fallback rule leaves a popup window alone for as long as it stays in its parent's container: a login in it
     // takes longer than the grace period, and replacing the popup would cut its `window.opener`.
-    if (inParentsContainer && isFallbackRule(rule)) return "skipped";
+    if (inParentsContainer && childOfPopup && isFallbackRule(rule))
+      return "skipped";
     const decision = decideRule(rule, current);
     if (decision.kind === "none") return "skipped";
     if (!this.allowAction(tabId)) {
@@ -194,6 +221,12 @@ export class DomainRuleEngine {
       this.moving.delete(tabId);
     }
     return "moved";
+  }
+
+  /** Is the tab a popup window opened by a container page? False for tabs the engine knows nothing about. */
+  private async childIsPopup(tabId: number): Promise<boolean> {
+    const child = this.children.get(tabId);
+    return child ? child.popup : false;
   }
 
   private allowAction(tabId: number): boolean {

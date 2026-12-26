@@ -33,8 +33,11 @@ export interface ContentMessageDeps extends EngineCore {
       openerTabId?: number;
       windowId?: number;
       index?: number;
+      onAssigned?: (tabId: number) => void;
     },
   ): Promise<number>;
+  /** A link's tab is in its opener's container and is about to navigate. */
+  linkOpened(tabId: number, openerTabId: number): void;
 }
 
 interface Request {
@@ -118,6 +121,7 @@ const HANDLERS: Record<string, Handler> = {
       openerTabId: tabId,
       windowId: sender.tab?.windowId,
       index: sender.tab?.index !== undefined ? sender.tab.index + 1 : undefined,
+      onAssigned: (child) => d.linkOpened(child, tabId),
     });
     return { ok: true, tabId: childId };
   },

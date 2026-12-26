@@ -336,6 +336,14 @@ export class Extras {
           void this.mark.refresh(event.tabId);
         });
         break;
+      case "link-opened":
+        // After tab-assigned and before the tab navigates: the placement is the link's, not a deliberate one.
+        this.engine.noteChildOfContainerTab(
+          event.tabId,
+          event.openerTabId,
+          Promise.resolve(false),
+        );
+        break;
       case "tab-unassigned":
         // Synchronous, like tab-assigned: a tab taken out of every container is out of its parent's hands.
         this.engine.noteTabAssigned(event.tabId, null);
@@ -500,8 +508,18 @@ export class Extras {
     sourceTabId: number;
     tabId: number;
   }): void {
+    // Known at once, so the first navigation of the tab can wait for it: a link's tab is judged like any other, a popup is not.
+    const popup = this.b.tabs
+      .get(details.tabId)
+      .then((tab) => this.b.windows.get(tab.windowId))
+      .then((win) => win.type === "popup")
+      .catch(() => true);
     void this.ready.then(() =>
-      this.engine.noteChildOfContainerTab(details.tabId, details.sourceTabId),
+      this.engine.noteChildOfContainerTab(
+        details.tabId,
+        details.sourceTabId,
+        popup,
+      ),
     );
   }
 

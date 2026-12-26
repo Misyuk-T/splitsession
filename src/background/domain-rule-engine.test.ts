@@ -194,6 +194,67 @@ describe("DomainRuleEngine", () => {
     expect(await nav(3, "https://github.com/")).toBe("moved");
   });
 
+  describe("a tab opened by a link of a container page", () => {
+    const link = Promise.resolve(false);
+
+    it("is judged at once: the site's own rule applies, the placement it inherited exempts nothing", async () => {
+      const { nav, events, tabs, engine, exemptions } = setup([always]);
+      tabs.set(1, "home");
+      engine.noteChildOfContainerTab(2, 1, link);
+      tabs.set(2, "home");
+      exemptions.markPlacement(2, "home");
+      expect(await nav(2, "https://github.com/")).toBe("moved");
+      expect(events).toEqual(["replace 2 -> 100 work https://github.com/"]);
+    });
+
+    it("stays where it is for a site of the same container, and is judged by `*`", async () => {
+      const { nav, events, tabs, engine } = setup([
+        { domain: "github.com", action: "always", containerId: "home" },
+        { domain: "*", action: "plain" },
+      ]);
+      tabs.set(1, "home");
+      engine.noteChildOfContainerTab(2, 1, link);
+      tabs.set(2, "home");
+      expect(await nav(2, "https://github.com/")).toBe("skipped");
+      expect(await nav(2, "https://example.com/")).toBe("moved");
+      expect(events).toEqual(["replace 2 -> 100 null https://example.com/"]);
+    });
+
+    it("`ask` asks once: a choice of the parent's container counts like any other", async () => {
+      const { nav, events, tabs, engine, exemptions } = setup([ask]);
+      tabs.set(1, "home");
+      engine.noteChildOfContainerTab(2, 1, link);
+      tabs.set(2, "home");
+      expect(await nav(2, "https://www.reddit.com/")).toBe("asked");
+      await engine.noteChoice(2);
+      exemptions.markSite(2, "home", "reddit.com");
+      expect(await nav(2, "https://www.reddit.com/")).toBe("skipped");
+      expect(events).toHaveLength(1);
+    });
+
+    it("a choice does not take a popup window from its parent", async () => {
+      const { nav, events, tabs, engine, tick } = setup([
+        { domain: "*", action: "plain" },
+      ]);
+      tabs.set(1, "home");
+      engine.noteChildOfContainerTab(2, 1);
+      tabs.set(2, "home");
+      tick(60_000);
+      await engine.noteChoice(2);
+      expect(await nav(2, "https://sso.example/")).toBe("skipped");
+      expect(events).toEqual([]);
+    });
+
+    it("a popup window is still not judged in its first moments", async () => {
+      const { nav, events, tabs, engine } = setup([always]);
+      tabs.set(1, "home");
+      engine.noteChildOfContainerTab(2, 1, Promise.resolve(true));
+      tabs.set(2, "home");
+      expect(await nav(2, "https://github.com/login/oauth")).toBe("skipped");
+      expect(events).toEqual([]);
+    });
+  });
+
   it("children of plain tabs are judged normally", async () => {
     const { nav, engine } = setup([always]);
     engine.noteChildOfContainerTab(2, 1); // parent 1 is plain: nothing recorded
@@ -257,7 +318,7 @@ describe("DomainRuleEngine", () => {
       expect(events).toEqual([]);
     });
 
-    it("leaves a child of a container page alone while it stays in the parent's container, even after the grace period", async () => {
+    it("leaves a popup of a container page alone while it stays in the parent's container, even after the grace period", async () => {
       const { nav, events, tabs, engine, tick } = setup([always, plain]);
       tabs.set(1, "home");
       engine.noteChildOfContainerTab(2, 1);

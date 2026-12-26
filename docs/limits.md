@@ -355,20 +355,22 @@ container, try again with other extensions turned off.
 - Server-side redirects are not judged: a navigation to `a.com` that is redirected to a ruled `b.com` stays where it is.
   Client-side redirects (`location = …`, meta refresh) are new navigations and are judged.
 - A deliberate placement exempts its site: a tab put in a container through the popup, `open.html`, the choose page,
-  `#ctr=`, or inherited from a container page (popups, `target=_blank`) is not moved by a rule on its first navigation,
+  `#ctr=`, or inherited from a container page (popups) is not moved by a rule on its first navigation,
   nor on further navigations within the same site while it stays in that container. Visiting another site ends the
   exemption, so coming back to the first site is a new visit and the rules apply.
-  A **tab opened by a container page** is not judged at all during its first five seconds (and keeps the exemption for
-  its first navigation after that), so an OAuth popup and its redirect hops cannot be hijacked into another
-  container; the cost is that a link from a container page to a ruled site opens in the page's container, not the
-  rule's.
+  A **popup window opened by a container page** (`window.open` with window features, the shape of an OAuth popup) is not
+  judged at all during its first five seconds (and keeps the exemption for its first navigation after that), so an OAuth
+  popup and its redirect hops cannot be hijacked into another container. A **tab opened by a link** (`target=_blank`,
+  `window.open` without features) is judged like any other: a link from a container page to a ruled site opens in the
+  rule's container, but not through a redirector such as `l.facebook.com` (a server-side redirect, see above). The window type is read when the tab is created;
+  an OAuth flow in a plain tab that goes through a site with a rule for another container, or with no rule under `*`, is moved.
 - Rules are keyed by registrable domain (eTLD+1); a rule for `github.com` covers `gist.github.com` and cannot be
   narrowed to a subdomain. A site is never moved more than four times in ten seconds (loop guard).
 - Rules for a container that is deleted are deleted with it.
 - **The `*` rule** (optional, one, always applied last, only when the site has no rule of its own) opens every other site in
   a container or outside containers (`plain`), so a container tab that goes anywhere else is replaced by a fresh tab like
   any other move; without it a site without a rule stays where it is. A tab that was placed on purpose keeps its
-  exemption (see above), and a tab opened by a container page is not moved by `*` while it stays in its parent's container
+  exemption (see above), and a popup window opened by a container page is not moved by `*` while it stays in its parent's container
   (a login in a popup outlasts the five seconds). Any other cross-site hop of a container tab, including a client-side
   step of a single sign-on flow in the same tab, is moved, and the session in it may break. The request that
   triggers a move has already left as the old tab: measured on the e2e stand, a container tab going to a site whose
