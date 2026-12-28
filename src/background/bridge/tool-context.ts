@@ -52,10 +52,7 @@ export interface RouterDeps {
   /** This profile's bridge key (the name of its socket), for `bridge_info`. */
   profileKey?: () => Promise<string>;
   /** The agents' window for tabs the agent opens itself (setting "Open agent tabs in a separate window"). Absent: the current window. */
-  agentWindow?: Pick<
-    AgentWindow,
-    "resolve" | "opened" | "isAgentWindow" | "userWindow"
-  >;
+  agentWindow?: Pick<AgentWindow, "open" | "isAgentWindow" | "userWindow">;
   /** Shows the user which tab the agent touches (glow, pill, favicon, badge). Absent: nothing is shown. */
   activity?: Pick<AgentActivity, "touch" | "hide" | "unhide">;
   /**
@@ -102,11 +99,20 @@ export class ToolContext {
     return this.d.activity?.touch(tabId, tool, rect, meta?.session);
   }
 
-  /** The window a tab the agent opens goes to: its own `windowId` if it gave one, else the agents' window, else undefined (current window). */
-  agentWindowFor(explicit: number | undefined): Promise<number | undefined> {
+  /** Opens a tab for the agent: in its own `windowId` if it gave one, else the agents' window, else the current window. */
+  openTab(
+    explicit: number | undefined,
+    meta: ActionMeta,
+    create: (windowId: number | undefined) => Promise<number>,
+  ): Promise<number> {
+    const alive = () => live(meta);
+    const createAlive = async (windowId: number | undefined) => {
+      alive();
+      return create(windowId);
+    };
     return this.d.agentWindow
-      ? this.d.agentWindow.resolve(explicit)
-      : Promise.resolve(explicit);
+      ? this.d.agentWindow.open(explicit, createAlive, alive)
+      : createAlive(explicit);
   }
 
   /** Runs screenshots one after another (each may flip the active tab of a window). */

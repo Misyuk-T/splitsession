@@ -114,13 +114,12 @@ const openInContainer: ToolHandler = async (c, a, meta) => {
   meta.host = url.host;
   const container = await c.container(a.container, a.createIfMissing);
   live(meta);
-  const windowId = await c.agentWindowFor(a.windowId);
-  live(meta);
-  const tabId = await c.d.facet.openInContainer(url.href, container.id, {
-    active: a.active,
-    ...(windowId !== undefined ? { windowId } : {}),
-  });
-  await c.d.agentWindow?.opened(windowId);
+  const tabId = await c.openTab(a.windowId, meta, (windowId) =>
+    c.d.facet.openInContainer(url.href, container.id, {
+      active: a.active,
+      ...(windowId !== undefined ? { windowId } : {}),
+    }),
+  );
   meta.tabId = tabId;
   await c.touch(tabId, "open_in_container", null, meta);
   const loaded = a.wait ? await c.waitForLoad(tabId, meta) : undefined;
@@ -131,25 +130,25 @@ const openInContainer: ToolHandler = async (c, a, meta) => {
 const openTab: ToolHandler = async (c, a, meta) => {
   const url = checkUrl(a.url, OPEN_SCHEMES);
   meta.host = url.host || undefined;
-  const windowId = await c.agentWindowFor(a.windowId);
-  live(meta);
-  const tab = await c.b.tabs.create({
-    url: url.href,
-    // Plain tabs bypass TabOpener. Owl rejects the bridge's background default.
-    active: __OWL__ || a.active,
-    ...(windowId !== undefined ? { windowId } : {}),
+  const tabId = await c.openTab(a.windowId, meta, async (windowId) => {
+    const tab = await c.b.tabs.create({
+      url: url.href,
+      // Plain tabs bypass TabOpener. Owl rejects the bridge's background default.
+      active: __OWL__ || a.active,
+      ...(windowId !== undefined ? { windowId } : {}),
+    });
+    if (tab.id === undefined)
+      throw new ToolError("Chrome did not create the tab");
+    return tab.id;
   });
-  if (tab.id === undefined)
-    throw new ToolError("Chrome did not create the tab");
-  await c.d.agentWindow?.opened(windowId);
-  meta.tabId = tab.id;
-  await c.touch(tab.id, "open_tab", null, meta);
+  meta.tabId = tabId;
+  await c.touch(tabId, "open_tab", null, meta);
   const loaded =
     a.wait && url.protocol !== "about:"
-      ? await c.waitForLoad(tab.id, meta)
+      ? await c.waitForLoad(tabId, meta)
       : undefined;
-  if (loaded) await c.touch(tab.id, "open_tab", null, meta);
-  return c.summaryAfterLoad(tab.id, loaded);
+  if (loaded) await c.touch(tabId, "open_tab", null, meta);
+  return c.summaryAfterLoad(tabId, loaded);
 };
 
 const navigate: ToolHandler = async (c, a, meta) => {

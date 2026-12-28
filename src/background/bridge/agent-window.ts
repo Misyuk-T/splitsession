@@ -1,5 +1,6 @@
 import type { browser } from "wxt/browser";
 
+import { sleep } from "../../core";
 import type { StorageAreaLike } from "../../engine/storage/storage-area";
 
 type Browser = typeof browser;
@@ -9,6 +10,9 @@ export const AGENT_WINDOW_KEY = "agentWindowId";
 
 /** `storage.session` key holding the ID of the last ordinary window the user focused that is not the agents' window. */
 export const LAST_USER_WINDOW_KEY = "lastUserWindowId";
+
+/** How long a window that takes no tabs may need to be gone. */
+const CLOSING_MS = 500;
 
 export interface AgentWindowDeps {
   b: Browser;
@@ -46,6 +50,36 @@ export class AgentWindow {
       this.creating = null;
     });
     return this.creating;
+  }
+
+  /**
+   * Opens a tab in that window; `create` makes it and returns its ID. A window the user is closing still looks open for a
+   * moment, but a tab made in it fails or goes with it (usually at once: a tab lost later is not noticed). Once the
+   * agents' window is gone, the tab is made in a new one, unless `alive` throws: the user switched the agent off.
+   */
+  async open(
+    explicit: number | undefined,
+    create: (windowId: number | undefined) => Promise<number>,
+    alive: () => void = () => {},
+  ): Promise<number> {
+    const windowId = await this.resolve(explicit);
+    const closed = async () =>
+      explicit === undefined &&
+      windowId !== undefined &&
+      (await this.closes(windowId));
+    try {
+      const tabId = await create(windowId);
+      await this.opened(windowId);
+      const tab = await this.d.b.tabs.get(tabId).catch(() => null);
+      if (tab || !(await closed())) return tabId;
+    } catch (error) {
+      if (!(await closed())) throw error;
+    }
+    alive();
+    const fresh = await this.resolve();
+    const tabId = await create(fresh);
+    await this.opened(fresh);
+    return tabId;
   }
 
   /** The tab the caller asked for is in `windowId`: if that is the agents' window, its blank first tab can go. */
@@ -118,6 +152,16 @@ export class AgentWindow {
     if (id === null) return null;
     const win = await this.d.b.windows.get(id).catch(() => null);
     return win && (win.type === undefined || win.type === "normal") ? id : null;
+  }
+
+  /** Whether the window is gone, now or in a moment. */
+  private async closes(windowId: number): Promise<boolean> {
+    for (let waited = 0; waited <= CLOSING_MS; waited += 50) {
+      if (waited) await sleep(50);
+      const win = await this.d.b.windows.get(windowId).catch(() => null);
+      if (!win) return true;
+    }
+    return false;
   }
 
   private async create(): Promise<number | undefined> {

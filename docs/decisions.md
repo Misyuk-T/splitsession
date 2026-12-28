@@ -1988,6 +1988,11 @@ Three additions on top of the tab leases (bridge 0.3.0, together with the leases
   `agentWindow` now defaults to off; the switch stays (Settings, For AI agents) for whoever wants a separate window.
 - **Existing installs.** No migration: settings store an `explicit` list, and a key never set follows the current default, so
   installs that never touched the switch go to off on update. Whoever set it on 0.1.9 keeps their choice.
+- **A window being closed** (2026-12-28). For up to about 120 ms after `windows.remove`, `windows.get` may still find the
+  window, looking ordinary and with its tabs. `tabs.create` in it then fails ("No window with id", or "You cannot create new
+  tabs while in locked fullscreen mode"), or succeeds and the tab goes with the window. Nothing tells beforehand, so
+  `AgentWindow.open` checks afterwards and makes the tab again in a new window once the old one is gone. Measured with an open
+  right after each close: about a third went wrong before, 1 of 181 after (that tab outlived the check).
 
 ## Session rules scale with containers, not with the sites their tabs are on (2026-10-26)
 
