@@ -354,6 +354,9 @@ container, try again with other extensions turned off.
   rule has it too: the page is requested once before the choose page replaces it.
 - Server-side redirects are not judged: a navigation to `a.com` that is redirected to a ruled `b.com` stays where it is.
   Client-side redirects (`location = …`, meta refresh) are new navigations and are judged.
+- A link on Facebook goes through such a redirect, but `l.facebook.com/l.php` names the address it leads to (`u`), so it is
+  judged by that address, before the request; a rule for `facebook.com` does not apply to it. When a rule moves it, the address
+  opens directly: Facebook's own check of outgoing links is skipped, although the request to Facebook may already have left.
 - A deliberate placement exempts its site: a tab put in a container through the popup, `open.html`, the choose page,
   `#ctr=`, or inherited from a container page (popups) is not moved by a rule on its first navigation,
   nor on further navigations within the same site while it stays in that container. Visiting another site ends the
@@ -362,7 +365,7 @@ container, try again with other extensions turned off.
   judged at all during its first five seconds (and keeps the exemption for its first navigation after that), so an OAuth
   popup and its redirect hops cannot be hijacked into another container. A **tab opened by a link** (`target=_blank`,
   `window.open` without features) is judged like any other: a link from a container page to a ruled site opens in the
-  rule's container, but not through a redirector such as `l.facebook.com` (a server-side redirect, see above). The window type is read when the tab is created;
+  rule's container, but not through a redirector other than Facebook's (a server-side redirect, see above). The window type is read when the tab is created;
   an OAuth flow in a plain tab that goes through a site with a rule for another container, or with no rule under `*`, is moved.
 - Rules are keyed by registrable domain (eTLD+1); a rule for `github.com` covers `gist.github.com` and cannot be
   narrowed to a subdomain. A site is never moved more than four times in ten seconds (loop guard).

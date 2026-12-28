@@ -3,6 +3,7 @@ import {
   type Container,
   type ContainerId,
   isHttpUrl,
+  linkTarget,
   ruleKeyOf,
 } from "../core";
 import type { InternalOpenOptions } from "./isolation/tab-opener";
@@ -154,7 +155,7 @@ export function createMenuClickHandler(
       const url = info.linkUrl;
       if (typeof url !== "string" || !isHttpUrl(url)) return;
       if (tab?.incognito) return;
-      const key = ruleKeyOf(url);
+      const key = ruleKeyOf(linkTarget(url));
       await deps.open(url, container.id, {
         active: false,
         ...(tab?.windowId !== undefined ? { windowId: tab.windowId } : {}),

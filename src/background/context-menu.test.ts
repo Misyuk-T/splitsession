@@ -207,20 +207,26 @@ describe("menu click handler", () => {
     expect(typeof options.onAssigned).toBe("function");
   });
 
-  it("onAssigned marks the site for the new tab (the choice wins over domain rules)", async () => {
-    const { handle, open, markSite } = setup();
-    await handle(info(), tab);
-    const options = (
-      open.mock.calls[0] as unknown as [
-        string,
-        string,
-        { onAssigned(id: number): void },
-      ]
-    )[2];
-    expect(markSite).not.toHaveBeenCalled();
-    options.onAssigned(77);
-    expect(markSite).toHaveBeenCalledWith(77, "c1", "example.com");
-  });
+  it.each([
+    "https://shop.example.com/cart?x=1",
+    "https://l.facebook.com/l.php?u=https%3A%2F%2Fshop.example.com%2F&h=AT0",
+  ])(
+    "onAssigned marks the site %s leads to for the new tab (the choice wins over domain rules)",
+    async (linkUrl) => {
+      const { handle, open, markSite } = setup();
+      await handle(info({ linkUrl }), tab);
+      const options = (
+        open.mock.calls[0] as unknown as [
+          string,
+          string,
+          { onAssigned(id: number): void },
+        ]
+      )[2];
+      expect(markSite).not.toHaveBeenCalled();
+      options.onAssigned(77);
+      expect(markSite).toHaveBeenCalledWith(77, "c1", "example.com");
+    },
+  );
 
   it("without markSite the link still opens", async () => {
     const { handle, open } = setup({ markSite: undefined });
