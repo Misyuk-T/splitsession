@@ -90,7 +90,7 @@ describe("rules older builds cannot read", () => {
       domain: "apple.com",
       action: "always" as const,
       containerId: "work1",
-      sso: "60s" as const,
+      sso: true as const,
     };
     const file = buildExport({ containers, rules: [...rules, sso] });
     expect(file.rules).toEqual(rules);

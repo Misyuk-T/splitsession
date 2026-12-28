@@ -23,18 +23,15 @@ export function registerExtrasListeners(
   on(nav.onCreatedNavigationTarget, (d) =>
     extras.handleCreatedNavigationTarget(d),
   );
-  on(nav.onErrorOccurred, (d) => void extras.handleNavigationError(d));
   on(nav.onCommitted, (d) => {
     if (d.frameId === 0) extras.handleTabRefresh(d.tabId);
     const qualifiers = d.transitionQualifiers ?? [];
-    const back = qualifiers.includes("forward_back"); // comes with the page's original transition type
-    void extras.handleLanded(
+    void extras.handleCommitted(
       d,
       USER_NAVIGATIONS.has(d.transitionType) &&
-        !back &&
+        !qualifiers.includes("forward_back") && // comes with the page's original transition type
         !qualifiers.includes("client_redirect"),
       qualifiers.includes("server_redirect"),
-      back,
     );
   });
   on(b.tabs.onCreated, (tab) => {

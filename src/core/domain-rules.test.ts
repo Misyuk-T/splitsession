@@ -334,7 +334,7 @@ describe("the single sign-on flag", () => {
     domain: "id.apple.com",
     action: "always",
     containerId: "apple",
-    sso: "keep",
+    sso: true,
   };
 
   it("is kept on an always rule, reduced to its site, and dropped when false", () => {

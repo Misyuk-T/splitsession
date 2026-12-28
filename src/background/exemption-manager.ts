@@ -37,33 +37,16 @@ export class ExemptionManager {
   }
 
   /** See `Exemptions.check`. Consuming a pending mark is persisted. */
-  check(tabId: number, container: ContainerId | null, site: string): boolean {
-    const known = this.book.has(tabId);
-    const exempt = this.book.check(tabId, container, site);
-    if (known) this.persist();
-    return exempt;
-  }
-
-  markInherited(tabId: number, container: ContainerId): void {
-    this.book.markInherited(tabId, container);
-    this.persist();
-  }
-
-  markPopup(tabId: number, container: ContainerId, popup: boolean): void {
-    this.book.markPopup(tabId, container, popup);
-    this.persist();
-  }
-
-  inherited(): ReturnType<Exemptions["inherited"]> {
-    return this.book.inherited();
-  }
-
-  isPlaced(
+  check(
     tabId: number,
     container: ContainerId | null,
     site: string,
+    passing = false,
   ): boolean {
-    return this.book.isPlaced(tabId, container, site);
+    const known = this.book.has(tabId);
+    const exempt = this.book.check(tabId, container, site, passing);
+    if (known) this.persist();
+    return exempt;
   }
 
   move(from: number, to: number): void {

@@ -2,21 +2,21 @@ import { describe, expect, it } from "vitest";
 
 import type { DomainRule } from "../core";
 import { MemoryStorageArea } from "../engine/storage/storage-area";
-import {
-  DomainRuleEngine,
-  type NavigationDetails,
-  type RuleEngineDeps,
-} from "./domain-rule-engine";
+import { DomainRuleEngine, type NavigationDetails } from "./domain-rule-engine";
 import { ExemptionManager } from "./exemption-manager";
 
 function setup(rules: DomainRule[]) {
   const tabs = new Map<number, string | null>();
+  /** Tabs no other window has a reference to: they may leave their container where they stand. */
+  const unlinked = new Set<number>();
   let nextTabId = 100;
+  /** Where a tab went while it was leaving: before (`in`) or after it was out of its container. */
+  const instead = new Map<number, { url: string; still: "in" | "out" }>();
   const events: string[] = [];
   const exemptions = new ExemptionManager(new MemoryStorageArea());
   let clock = 1_000;
   const hold: { until: Promise<void> | null } = { until: null };
-  const deps: RuleEngineDeps = {
+  const engine = new DomainRuleEngine(exemptions, {
     rules: () => rules,
     containerOf: (tabId) => tabs.get(tabId) ?? null,
     markerContainer: async ({ tabId, url }) =>
@@ -33,13 +33,22 @@ function setup(rules: DomainRule[]) {
       onCreated(fresh);
       return fresh;
     },
+    canLeaveInPlace: (tabId) => unlinked.has(tabId),
+    leaveInPlace: async (tabId, url, onLeft) => {
+      const shown = instead.get(tabId);
+      if (shown?.still === "out") tabs.set(tabId, null);
+      if (shown !== undefined) return shown.url;
+      events.push(`leave ${tabId} ${url}`);
+      tabs.set(tabId, null);
+      onLeft();
+      return null;
+    },
     navigate: async (tabId, url) =>
       void events.push(`navigate ${tabId} ${url}`),
     chooseUrl: (url, tabId) => `choose?url=${url}&tab=${tabId}`,
     log: () => {},
     now: () => clock,
-  };
-  const engine = new DomainRuleEngine(exemptions, deps);
+  });
   const nav = (
     tabId: number,
     url: string,
@@ -47,9 +56,10 @@ function setup(rules: DomainRule[]) {
   ) => engine.handleBeforeNavigate({ tabId, frameId: 0, url, ...extra });
   return {
     tabs,
+    unlinked,
+    instead,
     events,
     exemptions,
-    deps,
     engine,
     hold,
     nav,
@@ -261,174 +271,94 @@ describe("DomainRuleEngine", () => {
     });
   });
 
-  describe("a server redirect", () => {
-    const to = (url: string) => ({ tabId: 2, frameId: 0, url });
-    const start = (popup: boolean | null, rules = [always]) => {
-      const all = setup(rules);
-      all.tabs.set(1, "fb");
-      all.tabs.set(2, "fb");
-      if (popup !== null)
-        all.engine.noteChildOfContainerTab(2, 1, Promise.resolve(popup));
-      return all;
-    };
-
-    it("of a tab a link just opened is judged by the rule of the site it leads to", async () => {
-      const { nav, events, engine } = start(false);
-      expect(await nav(2, "https://l.facebook.com/l.php")).toBe("skipped");
-      expect(
-        await engine.handleLanded(to("https://github.com/x"), false, true),
-      ).toBe("moved");
-      expect(events).toEqual(["replace 2 -> 100 work https://github.com/x"]);
-    });
-
-    it("of any other tab is left alone: it may be a step of a sign-in", async () => {
-      for (const popup of [null, true]) {
-        const { nav, events, engine } = start(popup);
-        await nav(2, "https://app.example/login");
-        expect(
-          await engine.handleLanded(to("https://github.com/auth"), false, true),
-        ).toBe("skipped");
-        expect(events).toEqual([]);
-      }
-      // A link's tab too, once it has gone on from where the link led.
-      const { nav, events, engine } = start(false);
-      await nav(2, "https://app.example/");
-      await engine.handleLanded(to("https://app.example/"), false, false);
-      await nav(2, "https://app.example/"); // the same address again, now signed out
-      expect(
-        await engine.handleLanded(to("https://github.com/auth"), false, true),
-      ).toBe("skipped");
-      expect(events).toEqual([]);
-    });
-
-    it("is not judged by `*`, nor when it comes from a sign-in provider", async () => {
-      const rules: DomainRule[] = [
-        always,
-        {
-          domain: "idp.example",
-          action: "always",
-          containerId: "idp",
-          sso: "keep",
-        },
-        { domain: "*", action: "plain" },
-      ];
-      for (const [from, url] of [
-        ["https://idp.example/authorize", "https://github.com/cb?code=1"],
-        ["https://github.com/out", "https://other.example/"],
-      ] as const) {
-        const { nav, events, engine, tabs } = start(false, rules);
-        if (from.includes("github")) tabs.set(1, "work").set(2, "work");
-        engine.noteChildOfContainerTab(2, 1, Promise.resolve(false));
-        await nav(2, from);
-        expect(await engine.handleLanded(to(url), false, true)).toBe("skipped");
-        expect(events).toEqual([]);
-      }
-    });
-  });
-
   describe("a single sign-on provider", () => {
     const apple: DomainRule = {
       domain: "apple.com",
       action: "always",
       containerId: "apple",
-      sso: "keep",
+      sso: true,
     };
+    const landed = { tabId: 1, frameId: 0, url: "https://www.apple.com/" };
 
-    it("is not judged when a page takes the tab there, nor what follows it", async () => {
-      const { nav, events, tabs, engine } = setup([apple, always]);
+    it("is not judged when a page takes the tab there", async () => {
+      const { nav, events, tabs } = setup([apple]);
       tabs.set(1, "shop");
       expect(await nav(1, "https://id.apple.com/auth")).toBe("skipped");
-      // The redirect back to the shop's own sign-in handler is part of the same sign-in.
-      expect(
-        await engine.handleLanded(
-          { tabId: 1, frameId: 0, url: "https://github.com/cb" },
-          false,
-          true,
-        ),
-      ).toBe("skipped");
       expect(events).toEqual([]);
     });
 
     it("moves a tab only for a navigation the user started", async () => {
-      const { events, tabs, engine } = setup([apple]);
+      const { nav, events, tabs, engine } = setup([apple]);
       tabs.set(1, "shop");
-      expect(
-        await engine.handleLanded(
-          { tabId: 1, frameId: 0, url: "https://id.apple.com/" },
-          true,
-          false,
-        ),
-      ).toBe("moved");
-      expect(events).toEqual(["replace 1 -> 100 apple https://id.apple.com/"]);
+      expect(await nav(1, landed.url)).toBe("skipped");
+      expect(await engine.handleUserNavigation(landed, false)).toBe("moved");
+      expect(events).toEqual(["replace 1 -> 100 apple https://www.apple.com/"]);
     });
 
     it("a typed address that redirects within the site counts, one that comes from another site does not", async () => {
       const { nav, events, tabs, engine } = setup([apple]);
-      const landed = { tabId: 1, frameId: 0, url: "https://www.apple.com/" };
       tabs.set(1, "shop");
+      await nav(1, "http://apple.com/");
       await nav(1, "https://app.example/login");
-      expect(await engine.handleLanded(landed, true, true)).toBe("skipped");
-      expect(await nav(1, "http://apple.com/")).toBe("skipped");
-      expect(await engine.handleLanded(landed, true, true)).toBe("moved");
+      expect(await engine.handleUserNavigation(landed, true)).toBe("skipped");
+      await nav(1, "http://apple.com/");
+      expect(await engine.handleUserNavigation(landed, true)).toBe("moved");
       expect(events).toEqual(["replace 1 -> 100 apple https://www.apple.com/"]);
     });
 
-    it("knows a tab the user put there from one a page opened", async () => {
-      const { nav, tabs, engine, exemptions } = setup([apple]);
-      const url = "https://id.apple.com/";
-      for (const tabId of [1, 2, 3]) tabs.set(tabId, "shop");
-      exemptions.markPlacement(1, "shop"); // placed by the user
-      engine.noteChildOfContainerTab(2, 3); // a sign-in popup
-      exemptions.markPlacement(2, "shop");
-      for (const tabId of [1, 2, 3]) await nav(tabId, url);
+    it("stays where the user put it, and the user's navigations to other sites are not judged twice", async () => {
+      const { nav, events, tabs, engine, exemptions } = setup([apple, always]);
+      tabs.set(1, "shop");
       expect(
-        [1, 2, 3].map((id) =>
-          engine.openedByUser({ tabId: id, frameId: 0, url }, false, false),
+        await engine.handleUserNavigation(
+          { ...landed, url: "https://github.com/" },
+          false,
         ),
-      ).toEqual([true, false, false]);
+      ).toBe("skipped");
+      exemptions.markPlacement(1, "shop");
+      await nav(1, landed.url);
+      expect(await engine.handleUserNavigation(landed, false)).toBe("skipped");
+      expect(events).toEqual([]);
     });
 
-    it("a sign-in popup is still left alone by `*` after the worker restarted, a link's tab is not", async () => {
-      for (const popup of [true, false]) {
-        const { tabs, events, engine, exemptions, deps } = setup([
-          apple,
-          { domain: "*", action: "plain" },
-        ]);
-        tabs.set(1, "shop").set(2, "shop");
-        engine.noteChildOfContainerTab(2, 1, Promise.resolve(popup));
-        exemptions.markPlacement(2, "shop");
-        const visit = (e: DomainRuleEngine, url: string) =>
-          e.handleBeforeNavigate({ tabId: 2, frameId: 0, url });
-        await visit(engine, "https://id.apple.com/auth");
-        await visit(engine, "https://id.apple.com/code");
-        const restarted = new DomainRuleEngine(exemptions, deps);
-        restarted.restoreChildren();
-        expect(await visit(restarted, "https://cb.example/")).toBe(
-          popup ? "skipped" : "moved",
-        );
-        expect(events).toHaveLength(popup ? 0 : 1);
+    it("a typed address that redirects to another provider site of the same container counts", async () => {
+      const icloud = { ...apple, domain: "icloud.com" };
+      for (const [first, outcome] of [
+        [icloud, "moved"],
+        [{ ...icloud, containerId: "other" }, "skipped"],
+        [{ ...icloud, containerId: "home", sso: undefined }, "skipped"],
+      ] as const) {
+        const { nav, tabs, engine } = setup([apple, first]);
+        tabs.set(1, first.sso ? "shop" : "home");
+        await nav(1, "https://icloud.com/");
+        expect(await engine.handleUserNavigation(landed, true)).toBe(outcome);
       }
     });
 
-    it("still knows a popup's own page from one the user placed after the worker restarted", async () => {
-      const { tabs, engine, exemptions, deps } = setup([apple]);
-      tabs.set(1, "shop").set(2, "shop");
-      engine.noteChildOfContainerTab(2, 1);
-      exemptions.markPlacement(2, "shop");
-      const restarted = new DomainRuleEngine(exemptions, deps); // knows no children
-      const at = { tabId: 2, frameId: 0, url: "https://id.apple.com/" };
-      await restarted.handleBeforeNavigate(at);
-      expect(restarted.openedByUser(at, false, false)).toBe(false);
+    it("a sign-in does not end the exemption of the site it began at, an address the user types does", async () => {
+      const { nav, events, tabs, engine, exemptions } = setup([
+        apple,
+        always,
+        ask,
+      ]);
+      for (const site of ["https://github.com/", "https://reddit.com/"]) {
+        tabs.set(1, "apple");
+        exemptions.markPlacement(1, "apple");
+        await nav(1, site);
+        await nav(1, "https://id.apple.com/auth");
+        expect(await nav(1, site)).toBe("skipped");
+        expect(events).toEqual([]);
+      }
+      await nav(1, landed.url);
+      await engine.handleUserNavigation(landed, false);
+      expect(await nav(1, "https://reddit.com/")).toBe("asked");
     });
 
-    it("ignores a user's navigation to a site without a provider rule, and one that was placed on purpose", async () => {
-      const { events, tabs, engine, exemptions } = setup([apple, always]);
-      tabs.set(1, "shop");
-      const direct = (url: string) =>
-        engine.handleLanded({ tabId: 1, frameId: 0, url }, true, false);
-      expect(await direct("https://github.com/")).toBe("skipped");
-      exemptions.markPlacement(1, "shop");
-      expect(await direct("https://id.apple.com/")).toBe("skipped");
+    it("a tab already in the provider's container opens a typed address once", async () => {
+      const { nav, events, tabs, engine } = setup([apple]);
+      tabs.set(1, "apple");
+      await nav(1, landed.url);
+      expect(await engine.handleUserNavigation(landed, false)).toBe("skipped");
       expect(events).toEqual([]);
     });
   });
@@ -453,6 +383,76 @@ describe("DomainRuleEngine", () => {
       expect(await nav(1, "https://example.com/")).toBe("moved");
       expect(events).toEqual(["replace 1 -> 100 null https://example.com/"]);
       expect(tabs.get(100)).toBeNull();
+    });
+
+    describe("a tab no other window can hold", () => {
+      const at = (url: string) => ({ tabId: 1, frameId: 0, url });
+
+      it("leaves its container where it stands, once the navigation has committed", async () => {
+        const { nav, events, tabs, unlinked, engine } = setup([plain]);
+        tabs.set(1, "home");
+        unlinked.add(1);
+        expect(await nav(1, "https://example.com/")).toBe("moved");
+        expect(events).toEqual([]); // the old document is still there
+        await engine.handleCommitted(at("https://example.com/"));
+        expect(events).toEqual(["leave 1 https://example.com/"]);
+        // The page loaded again, and later ones, are a plain tab's.
+        expect(await nav(1, "https://example.com/")).toBe("skipped");
+        await engine.handleCommitted(at("https://example.com/"));
+        expect(events).toHaveLength(1);
+      });
+
+      it("is replaced by a fresh tab when its page could not be taken out, at the address it shows", async () => {
+        const { nav, events, tabs, unlinked, instead, engine } = setup([plain]);
+        tabs.set(1, "home");
+        unlinked.add(1);
+        instead.set(1, { url: "https://example.com/login", still: "in" });
+        await nav(1, "https://example.com/");
+        await engine.handleCommitted(at("https://example.com/"));
+        expect(events).toEqual([
+          "replace 1 -> 100 null https://example.com/login",
+        ]);
+      });
+
+      it("goes where the user went on to while it was leaving, by the rules of that site", async () => {
+        const { nav, events, tabs, unlinked, instead, engine } = setup([
+          always,
+          plain,
+        ]);
+        for (const [tabId, shown] of [
+          [1, "https://example.org/"],
+          [2, "https://github.com/"],
+        ] as const) {
+          tabs.set(tabId, "home");
+          unlinked.add(tabId);
+          await nav(tabId, "https://example.com/");
+          instead.set(tabId, { url: shown, still: "out" });
+          await engine.handleCommitted({
+            ...at("https://example.com/"),
+            tabId,
+          });
+        }
+        expect(events).toEqual([
+          "navigate 1 https://example.org/",
+          "replace 2 -> 100 work https://github.com/",
+        ]);
+      });
+
+      it("stays when a redirect led back to a site of its container, or another navigation took over", async () => {
+        const { nav, events, tabs, unlinked, engine } = setup([
+          { domain: "shop.com", action: "always", containerId: "home" },
+          plain,
+        ]);
+        tabs.set(1, "home");
+        unlinked.add(1);
+        await nav(1, "https://example.com/authorize");
+        await engine.handleCommitted(at("https://shop.com/callback"));
+        await nav(1, "https://example.com/");
+        await nav(1, "https://shop.com/");
+        await engine.handleCommitted(at("https://shop.com/"));
+        expect(events).toEqual([]);
+        expect(tabs.get(1)).toBe("home");
+      });
     });
 
     it("plain: leaves a plain tab alone", async () => {

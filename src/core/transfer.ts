@@ -1,10 +1,5 @@
 import { CookieJar } from "./jar/cookie-jar";
-import {
-  type DomainRule,
-  isBasicRule,
-  type SsoClear,
-  validateRule,
-} from "./domain-rules";
+import { type DomainRule, isBasicRule, validateRule } from "./domain-rules";
 import { collapseName, MAX_STORED_NAME } from "./names";
 import {
   isSavableUrl,
@@ -42,8 +37,8 @@ export interface ExportedRule {
   action: "always" | "ask" | "plain";
   /** ID of an entry of `containers` (for `always`). */
   containerId?: ContainerId;
-  /** The site is a single sign-on provider (`always` only; the value is when its cookies are cleared): exported under `moreRules`. */
-  sso?: SsoClear;
+  /** The site is a single sign-on provider (`always` only): exported under `moreRules`. */
+  sso?: true;
 }
 
 export interface ExportFile {
@@ -79,7 +74,7 @@ function exportRule(
       domain: r.domain,
       action: "always",
       containerId: r.containerId,
-      ...(r.sso !== undefined ? { sso: r.sso } : {}),
+      ...(r.sso ? { sso: true } : {}),
     },
   ];
 }

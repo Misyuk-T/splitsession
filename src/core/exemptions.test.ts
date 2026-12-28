@@ -20,6 +20,19 @@ describe("Exemptions", () => {
     expect(ex.check(1, null, "a.com")).toBe(false);
   });
 
+  it("a site the tab only passes through does not end the exemption, but spends a pending mark", () => {
+    const ex = new Exemptions();
+    ex.markNext(1, "work");
+    expect(ex.check(1, "work", "a.com")).toBe(true);
+    expect(ex.check(1, "work", "sso.com", true)).toBe(false);
+    expect(ex.check(1, "work", "a.com")).toBe(true);
+    expect(ex.check(1, "home", "sso.com", true)).toBe(false); // another container still ends it
+    expect(ex.has(1)).toBe(false);
+    ex.markNext(1, "work");
+    expect(ex.check(1, "work", "sso.com", true)).toBe(true);
+    expect(ex.check(1, "work", "a.com")).toBe(false);
+  });
+
   it("tabs without a placement are never exempt", () => {
     const ex = new Exemptions();
     expect(ex.check(7, null, "github.com")).toBe(false);

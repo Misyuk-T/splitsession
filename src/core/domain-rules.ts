@@ -9,8 +9,9 @@ import type { ContainerId } from "./types";
 /** `chrome.storage.local` key holding the rule list. */
 export const DOMAIN_RULES_KEY = "domainRules";
 /**
- * `chrome.storage.local` key of the rules older builds cannot read: the "*" rule and the `plain` rules. Kept apart from
- * `domainRules`, which holds only what every build understands, so a downgrade ignores these instead of choking on them.
+ * `chrome.storage.local` key of the rules older builds cannot read: the "*" rule, the `plain` rules and the sign-in
+ * providers. Kept apart from `domainRules`, which holds only what every build understands, so a downgrade ignores these
+ * instead of choking on them.
  */
 export const MORE_RULES_KEY = "domainRulesMore";
 
@@ -28,25 +29,9 @@ export interface DomainRule {
   /**
    * The site is a single sign-on provider (`always` rules only): a tab that gets there from another page (a link, a
    * redirect, a popup) stays where it is; only a navigation the user starts (typed address, bookmark) follows the rule.
-   * The value says when the provider's cookies are cleared from a container other than the rule's own.
    */
-  sso?: SsoClear;
+  sso?: true;
 }
-
-/** When a sign-in provider's session is cleared from the container it was used in. */
-export const SSO_CLEAR_MODES = [
-  "keep",
-  "tab",
-  "container",
-  "15s",
-  "60s",
-] as const;
-export type SsoClear = (typeof SSO_CLEAR_MODES)[number];
-export const isSsoClear = (x: unknown): x is SsoClear =>
-  (SSO_CLEAR_MODES as readonly unknown[]).includes(x);
-/** Seconds a timed mode waits after the last tab left the provider. */
-export const ssoClearDelayMs = (mode: SsoClear): number | null =>
-  mode === "15s" ? 15_000 : mode === "60s" ? 60_000 : null;
 
 export type DomainCheck =
   { ok: true; domain: string } | { ok: false; message: string };
@@ -120,7 +105,7 @@ export const isFallbackRule = (rule: DomainRule): boolean =>
  * and `moreRules`.
  */
 export const isBasicRule = (rule: DomainRule): boolean =>
-  rule.action !== "plain" && !isFallbackRule(rule) && rule.sso === undefined;
+  rule.action !== "plain" && !isFallbackRule(rule) && !rule.sso;
 
 /** The rule that applies to a URL, if any: the rule of its site, else the fallback rule. */
 export function findRule(
@@ -153,12 +138,9 @@ export function validateRule(
     ? ({ ok: true, domain: FALLBACK_DOMAIN } as const)
     : normalizeRuleDomain(r.domain);
   if (!domain.ok) return { ok: false, message: domain.message };
-  // `true` (an early build) means "keep"; `false` and absent mean no provider.
-  const sso: SsoClear | undefined =
-    r.sso === true ? "keep" : isSsoClear(r.sso) ? r.sso : undefined;
-  if (r.sso !== undefined && r.sso !== false && sso === undefined)
-    return { ok: false, message: 'A rule\'s "sso" is not a known setting.' };
-  if (sso !== undefined && (r.action !== "always" || fallback))
+  if (r.sso !== undefined && typeof r.sso !== "boolean")
+    return { ok: false, message: 'A rule\'s "sso" must be true or false.' };
+  if (r.sso && (r.action !== "always" || fallback))
     return {
       ok: false,
       message: 'A single sign-on provider needs "always open in" and a site.',
@@ -184,7 +166,7 @@ export function validateRule(
       domain: domain.domain,
       action: "always",
       containerId: r.containerId,
-      ...(sso !== undefined ? { sso } : {}),
+      ...(r.sso ? { sso: true } : {}),
     },
   };
 }
@@ -255,7 +237,7 @@ export function isDomainRule(x: unknown): x is DomainRule {
     r.action === "always" &&
     typeof r.containerId === "string" &&
     r.containerId !== "" &&
-    (r.sso === undefined || (isSsoClear(r.sso) && r.domain !== FALLBACK_DOMAIN))
+    (r.sso === undefined || (r.sso === true && r.domain !== FALLBACK_DOMAIN))
   );
 }
 

@@ -253,14 +253,10 @@ const server = createServer(async (req, res) => {
       });
     }
     case "/bounce":
-      // /bounce?to=<address>: a redirector (a link tracker such as l.facebook.com/l.php).
+      // /bounce?to=<address>: a redirector.
       return send(res, 302, "", {
         location: url.searchParams.get("to") ?? "/whoami",
       });
-    case "/slow":
-      // Takes `ms` to answer, and then has no page: the tab stays where it was.
-      setTimeout(() => send(res, 204, ""), Number(url.searchParams.get("ms")));
-      return;
     case "/logout":
       return send(res, 302, "", {
         location: "/whoami",

@@ -36,6 +36,18 @@ export interface RuleEngineDeps {
     url: string,
     onCreated: (newTabId: number) => void,
   ): Promise<number>;
+  /** May the tab leave its container where it stands (no other window can hold a reference to its document)? */
+  canLeaveInPlace(tabId: number): boolean;
+  /**
+   * Takes the page at `url` out of the tab, then the tab out of its container, and loads the address again. `onLeft` runs
+   * before that. Resolves with null, or with another address the tab went to meanwhile: it is still in its container
+   * when the page could not be taken out (`url`, or the page that came instead), and out of it when the user went on.
+   */
+  leaveInPlace(
+    tabId: number,
+    url: string,
+    onLeft: () => void,
+  ): Promise<string | null>;
   navigate(tabId: number, url: string): Promise<void>;
   chooseUrl(url: string, tabId: number): string;
   log(level: "info" | "warn" | "error", message: string, data?: unknown): void;
@@ -54,7 +66,8 @@ export interface NavigationDetails {
  * Domain rules (Firefox "Always open in" / "Ask"): when the main frame of a tab starts a navigation to a site that has
  * a rule, move the tab into the right container (the address is opened in a fresh tab of the container and the old
  * tab is closed, like Firefox's Multi-Account Containers: a tab that stays alive keeps its `window.opener`, and the
- * opener could then read the container's cookies and storage) or send it to the choose page.
+ * opener could then read the container's cookies and storage) or send it to the choose page. A tab that only leaves its
+ * container stays, with its history, when no other window can hold it (`handleCommitted`).
  *
  * Loop safety: the new tab is placed in the container before it navigates, so its navigation finds it in the right
  * container (decision "none"); every deliberate placement exempts the next navigation (see `Exemptions`); and a
@@ -67,16 +80,12 @@ export class DomainRuleEngine {
   private readonly moving = new Set<number>();
   private readonly children = new Map<
     number,
-    {
-      container: ContainerId;
-      at: number;
-      popup: Promise<boolean>;
-      /** It has shown its first page. */
-      landed?: boolean;
-    }
+    { container: ContainerId; at: number; popup: Promise<boolean> }
   >();
 
-  /** Address each tab's latest navigation started from: a server redirect may commit another one. */
+  /** Tabs that leave their container once the navigation under way has committed (`handleCommitted`). */
+  private readonly leaving = new Set<number>();
+  /** Site each tab's latest navigation started at: a server redirect may commit another one. */
   private readonly started = new Map<number, string>();
 
   private readonly now: () => number;
@@ -99,26 +108,12 @@ export class DomainRuleEngine {
     popup: Promise<boolean> = Promise.resolve(true),
   ): void {
     const container = this.deps.containerOf(parent);
-    if (container === null) return;
-    const known = popup.catch(() => true);
-    this.children.set(child, { container, at: this.now(), popup: known });
-    this.exemptions.markInherited(child, container);
-    void known.then((is) => this.exemptions.markPopup(child, container, is));
-  }
-
-  /** Worker start: a sign-in in a popup may outlast the worker, and `*` must still leave the popup alone. */
-  restoreChildren(): void {
-    for (const { tabId, container, popup } of this.exemptions.inherited())
-      if (
-        !this.children.has(tabId) &&
-        this.deps.containerOf(tabId) === container
-      )
-        this.children.set(tabId, {
-          container,
-          at: -Infinity,
-          popup: Promise.resolve(popup),
-          landed: true,
-        });
+    if (container !== null)
+      this.children.set(child, {
+        container,
+        at: this.now(),
+        popup: popup.catch(() => true),
+      });
   }
 
   /**
@@ -135,98 +130,85 @@ export class DomainRuleEngine {
    * parent, also when the choice was its parent's container. A popup window stays its parent's.
    */
   async noteChoice(tabId: number): Promise<void> {
-    if (await this.childIsPopup(tabId)) return;
-    if (this.children.delete(tabId)) this.exemptions.forget(tabId);
-  }
-
-  /** Tab ID replaced by another (prerender swap). */
-  moveTab(from: number, to: number): void {
-    const child = this.children.get(from);
-    const started = this.started.get(from);
-    this.forgetTab(from);
-    if (child) this.children.set(to, child);
-    if (started !== undefined) this.started.set(to, started);
+    if (!(await this.childIsPopup(tabId))) this.children.delete(tabId);
   }
 
   forgetTab(tabId: number): void {
     this.actions.delete(tabId);
     this.children.delete(tabId);
     this.moving.delete(tabId);
+    this.leaving.delete(tabId);
     this.started.delete(tabId);
   }
 
   /**
-   * Did the user open this page (typed address, bookmark, a tab put in its container for it), and not another page?
-   * `byUser` is what Chrome says of the navigation. After a server redirect that holds only within the site
-   * (`google.com` -> `www.google.com`); from another site it is a step of a sign-in.
+   * The main frame of a tab committed a page. A tab on its way out of its container leaves now, and not before: until
+   * the old document is gone its last requests (a `sendBeacon` as it unloads) must go out as the container. The page that
+   * committed has loaded in the container too and goes the same way. The tab stays, and with it its back/forward
+   * history; the address is loaded a second time, as the real profile.
    */
-  openedByUser(
-    { tabId, url }: NavigationDetails,
-    byUser: boolean,
-    redirected: boolean,
-  ): boolean {
+  async handleCommitted(details: NavigationDetails): Promise<void> {
+    const { tabId, url } = details;
+    if (!this.leaving.delete(tabId) || this.moving.has(tabId)) return;
     const site = ruleKeyOf(url);
-    if (site === null) return false;
-    const from = this.started.get(tabId);
+    const decision = decideRule(
+      findRule(this.deps.rules(), url),
+      this.deps.containerOf(tabId),
+    );
+    // A server redirect may have led back to a site that belongs in the container.
     if (
-      byUser &&
-      (!redirected || (from !== undefined && ruleKeyOf(from) === site))
+      site === null ||
+      decision.kind !== "move" ||
+      decision.containerId !== null
     )
-      return true;
-    return this.exemptions.isPlaced(tabId, this.deps.containerOf(tabId), site);
+      return;
+    this.deps.log("info", `domain rule: ${site} -> no container, same tab`);
+    this.moving.add(tabId);
+    let shown: string | null;
+    try {
+      shown = await this.deps.leaveInPlace(tabId, url, () =>
+        this.exemptions.markSite(tabId, null, site),
+      );
+    } finally {
+      this.moving.delete(tabId);
+    }
+    if (shown === null) return;
+    const outcome = await this.handleBeforeNavigate(
+      { ...details, url: shown },
+      { inPlace: false },
+    );
+    // The request may have left while the tab was still changing hands.
+    if (outcome === "skipped" && this.deps.containerOf(tabId) === null)
+      await this.deps.navigate(tabId, shown);
   }
 
   /**
-   * The main frame of a tab committed a page. Two things are known only now, after the request has left:
-   * - the user started the navigation: the one kind that moves a tab to a sign-in provider's container;
-   * - a server redirect led here. Only the first page of a tab a link opened is judged, by the site's own rule: a link on
-   *   facebook.com goes through `l.facebook.com`. Any other redirect may be a step of a sign-in (app -> provider, or
-   *   back with a single-use code), which a move would break.
+   * The user started the navigation that has just committed (typed address, bookmark), the one kind that moves a tab to a
+   * sign-in provider's container. After a server redirect that holds only when it began at a provider of the same
+   * container (`google.com` -> `www.google.com`): from another site it is a step of a sign-in.
    */
-  async handleLanded(
+  async handleUserNavigation(
     details: NavigationDetails,
-    byUser: boolean,
     redirected: boolean,
   ): Promise<"moved" | "asked" | "skipped"> {
     const { tabId, url } = details;
-    if (!isHttpUrl(url)) return "skipped";
-    const child = this.children.get(tabId);
-    const firstOfLink = child !== undefined && !child.landed;
-    if (child) child.landed = true;
     const rules = this.deps.rules();
     const rule = findRule(rules, url);
-    if (!rule) return "skipped";
-    if (byUser && this.openedByUser(details, byUser, redirected))
-      return rule.sso ? this.judge(details, true) : "skipped";
+    if (!rule?.sso) return "skipped";
     const from = this.started.get(tabId);
-    if (
-      !redirected ||
-      !firstOfLink ||
-      this.deps.containerOf(tabId) !== child.container ||
-      isFallbackRule(rule) ||
-      (from !== undefined && findRule(rules, from)?.sso) ||
-      (await child.popup)
-    )
-      return "skipped";
-    return this.judge(details);
+    const sameProvider = (r: DomainRule) =>
+      r.sso && r.domain === from && r.containerId === rule.containerId;
+    if (redirected && !rules.some(sameProvider)) return "skipped";
+    return this.handleBeforeNavigate(details, { direct: true });
   }
 
-  handleBeforeNavigate(
+  /**
+   * `inPlace`: may a tab that leaves its container stay (false: that was tried)?
+   * `direct`: the user started this navigation (known once it has committed).
+   */
+  async handleBeforeNavigate(
     details: NavigationDetails,
-  ): Promise<"moved" | "asked" | "skipped"> {
-    if (
-      details.frameId === 0 &&
-      details.documentLifecycle !== "prerender" &&
-      isHttpUrl(details.url)
-    )
-      this.started.set(details.tabId, details.url);
-    return this.judge(details);
-  }
-
-  /** `direct`: the user started this navigation (known once it has committed). */
-  private async judge(
-    details: NavigationDetails,
-    direct = false,
+    { inPlace = true, direct = false } = {},
   ): Promise<"moved" | "asked" | "skipped"> {
     const { tabId, frameId, url } = details;
     if (
@@ -238,8 +220,10 @@ export class DomainRuleEngine {
       return "skipped";
     const site = ruleKeyOf(url);
     if (site === null) return "skipped";
+    this.started.set(tabId, site);
 
     const childOfPopup = await this.childIsPopup(tabId);
+    this.leaving.delete(tabId);
 
     // An explicit `#ctr=` marker SplitSession honours wins over any rule, now and for the navigation SplitSession repeats without
     // it. A marker SplitSession ignores is just part of the URL.
@@ -274,10 +258,12 @@ export class DomainRuleEngine {
     // The placement that gave a link's tab its parent's container is not a deliberate choice about the site it goes to.
     const inherited =
       child !== undefined && inParentsContainer && !childOfPopup;
-    const exempt = this.exemptions.check(tabId, current, site) && !inherited;
     const rule = findRule(this.deps.rules(), url);
-    if (!rule || exempt) return "skipped";
-    if (rule.sso && !direct) return "skipped";
+    // A page may have sent the tab to the provider: it comes back to a site that keeps its exemption.
+    const signIn = rule?.sso === true && !direct;
+    const exempt =
+      this.exemptions.check(tabId, current, site, signIn) && !inherited;
+    if (!rule || exempt || signIn) return "skipped";
     // The fallback rule leaves a popup window alone for as long as it stays in its parent's container: a login in it
     // takes longer than the grace period, and replacing the popup would cut its `window.opener`.
     if (inParentsContainer && childOfPopup && isFallbackRule(rule))
@@ -302,6 +288,15 @@ export class DomainRuleEngine {
         this.moving.delete(tabId);
       }
       return "asked";
+    }
+
+    if (
+      decision.containerId === null &&
+      inPlace &&
+      this.deps.canLeaveInPlace(tabId)
+    ) {
+      this.leaving.add(tabId);
+      return "moved";
     }
 
     this.deps.log(
