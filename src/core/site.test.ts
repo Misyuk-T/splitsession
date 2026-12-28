@@ -8,6 +8,7 @@ import {
   isSameSite,
   isSecureUrl,
   labelCount,
+  linkTarget,
   registrableDomain,
   siteOf,
 } from "./site";
@@ -117,5 +118,27 @@ describe("host helpers", () => {
     );
     expect(siteOf("http://a.localhost:3000/")).toBe("http://a.localhost");
     expect(siteOf("http://127.0.0.1:8080/")).toBe("http://127.0.0.1");
+  });
+});
+
+describe("linkTarget", () => {
+  const to = (u: string) =>
+    `https://l.facebook.com/l.php?u=${encodeURIComponent(u)}&h=AT0`;
+
+  it("reads the address behind Facebook's redirector", () => {
+    const target = "https://shop.example/a?b=1&c=ä#d";
+    expect(linkTarget(to(target))).toBe(target);
+  });
+
+  it.each([
+    "https://shop.example/?u=https%3A%2F%2Fother.example%2F",
+    "https://l.facebook.com.evil.example/l.php?u=https%3A%2F%2Fother.example%2F",
+    "https://l.facebook.com/l.php?h=AT0",
+    "https://www.facebook.com/",
+    to("javascript:alert(1)"),
+    to("https://"),
+    to("/relative"),
+  ])("leaves %s as it is", (url) => {
+    expect(linkTarget(url)).toBe(url);
   });
 });

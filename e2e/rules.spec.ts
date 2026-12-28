@@ -600,6 +600,49 @@ test.describe("domain rules", () => {
     ).toBe(A.id);
   });
 
+  test("a link through Facebook's redirector opens in the container of the site it leads to", async ({
+    facet,
+  }) => {
+    const A = await facet.container("A");
+    const W = await facet.container("Work");
+    await facet.api("setDomainRule", {
+      domain: "cdn.localhost",
+      action: "always",
+      containerId: W.id,
+    });
+    // Facebook itself is never asked: its redirector answers from here.
+    await facet.ctx.route("**://l.facebook.com/**", (route) =>
+      route.fulfill({ status: 200, body: "redirector" }),
+    );
+    const target = at("cdn.localhost", "/whoami?via=facebook&x=1");
+    const link = `https://l.facebook.com/l.php?u=${encodeURIComponent(target)}&h=AT0`;
+
+    const tab = await facet.openIn(A.name, at("a.localhost", "/whoami"));
+    const moved = await followReplacement(facet, tab, () =>
+      tab.evaluate((u) => void (location.href = u), link),
+    );
+    expect(moved.url()).toBe(target);
+    expect(await facet.api("getTabContainer", await facet.tabIdOf(moved))).toBe(
+      W.id,
+    );
+
+    // In a new tab, as on Facebook.
+    const parent = await facet.openIn(
+      A.name,
+      at("a.localhost", `/link?target=_blank&to=${encodeURIComponent(link)}`),
+    );
+    await parent.click("#go");
+    const opened = () =>
+      facet.ctx.pages().filter((p) => p !== moved && p.url() === target);
+    await expect.poll(() => opened().length, { timeout: 15_000 }).toBe(1);
+    const page = opened()[0]!;
+    facet.adopt(page);
+    expect(await facet.api("getTabContainer", await facet.tabIdOf(page))).toBe(
+      W.id,
+    );
+    await facet.ctx.unroute("**://l.facebook.com/**");
+  });
+
   test('"ask" in a tab a link opened asks once: choosing the container it is already in opens the site there', async ({
     facet,
   }) => {

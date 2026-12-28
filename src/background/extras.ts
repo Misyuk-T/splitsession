@@ -1,6 +1,6 @@
 import { browser } from "wxt/browser";
 
-import { type ContainerId, ruleKeyOf, sleep } from "../core";
+import { type ContainerId, linkTarget, ruleKeyOf, sleep } from "../core";
 import type { StorageAreaLike } from "../engine/storage/storage-area";
 import { BridgeConsentStore } from "./bridge/consent";
 import { hasNativeMessaging } from "./bridge/native-permission";
@@ -191,7 +191,7 @@ export class Extras {
 
     this.reopener = new TabReopener({
       replaceTab: (tabId, containerId, url) => {
-        const key = ruleKeyOf(url);
+        const key = ruleKeyOf(linkTarget(url));
         // The container was chosen for this tab (a group, the user's restore): the repeated navigation is not judged by domain rules.
         return facet.replaceTab(tabId, containerId, url, (newTabId) => {
           if (key !== null)

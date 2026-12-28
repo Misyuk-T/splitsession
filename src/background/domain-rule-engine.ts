@@ -6,6 +6,7 @@ import {
   hasCtrMarker,
   isFallbackRule,
   isHttpUrl,
+  linkTarget,
   ruleKeyOf,
 } from "../core";
 import type { ExemptionManager } from "./exemption-manager";
@@ -210,7 +211,9 @@ export class DomainRuleEngine {
     details: NavigationDetails,
     { inPlace = true, direct = false } = {},
   ): Promise<"moved" | "asked" | "skipped"> {
-    const { tabId, frameId, url } = details;
+    const { tabId, frameId } = details;
+    // A link on Facebook is judged by the site it leads to: the server redirect that takes it there is not judged.
+    const url = linkTarget(details.url);
     if (
       tabId < 0 ||
       frameId !== 0 ||
@@ -227,7 +230,7 @@ export class DomainRuleEngine {
 
     // An explicit `#ctr=` marker SplitSession honours wins over any rule, now and for the navigation SplitSession repeats without
     // it. A marker SplitSession ignores is just part of the URL.
-    if (hasCtrMarker(url)) {
+    if (hasCtrMarker(details.url)) {
       const container = await this.deps.markerContainer(details);
       if (container !== null) {
         this.exemptions.markPlacement(tabId, container);

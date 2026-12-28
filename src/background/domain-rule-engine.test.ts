@@ -210,6 +210,60 @@ describe("DomainRuleEngine", () => {
     expect(await nav(3, "https://github.com/")).toBe("moved");
   });
 
+  describe("a link through Facebook's redirector", () => {
+    const facebook: DomainRule = {
+      domain: "facebook.com",
+      action: "always",
+      containerId: "fb",
+    };
+    const through = (target: string) =>
+      `https://l.facebook.com/l.php?u=${encodeURIComponent(target)}&h=AT0`;
+
+    it("is judged by the site it leads to, which opens without the redirector", async () => {
+      const { nav, events, tabs } = setup([facebook, always, ask]);
+      tabs.set(1, "fb");
+      tabs.set(2, "fb");
+      expect(await nav(1, through("https://github.com/a?b=1&c=2"))).toBe(
+        "moved",
+      );
+      expect(await nav(2, through("https://reddit.com/"))).toBe("asked");
+      expect(events).toEqual([
+        "replace 1 -> 100 work https://github.com/a?b=1&c=2",
+        "navigate 2 choose?url=https://reddit.com/&tab=2",
+      ]);
+    });
+
+    it("stays where it is when that site has no rule, or belongs in the tab's container", async () => {
+      const { nav, events, tabs } = setup([facebook, always]);
+      tabs.set(1, "work");
+      expect(await nav(1, through("https://example.com/"))).toBe("skipped");
+      expect(await nav(1, through("https://github.com/"))).toBe("skipped");
+      expect(events).toEqual([]);
+    });
+
+    it("a deliberate placement and an honoured #ctr marker win over that site's rule", async () => {
+      const { nav, events, tabs, exemptions } = setup([always, ask]);
+      tabs.set(1, "home");
+      exemptions.markPlacement(1, "home");
+      expect(await nav(1, through("https://github.com/"))).toBe("skipped");
+      const link = through("https://reddit.com/");
+      expect(await nav(2, `${link}#ctr=work`)).toBe("skipped");
+      tabs.set(2, "work");
+      expect(await nav(2, link)).toBe("skipped");
+      expect(events).toEqual([]);
+    });
+
+    it("follows `*` like any other link", async () => {
+      const { nav, events, tabs } = setup([
+        facebook,
+        { domain: "*", action: "plain" },
+      ]);
+      tabs.set(1, "fb");
+      expect(await nav(1, through("https://example.com/"))).toBe("moved");
+      expect(events).toEqual(["replace 1 -> 100 null https://example.com/"]);
+    });
+  });
+
   describe("a tab opened by a link of a container page", () => {
     const link = Promise.resolve(false);
 

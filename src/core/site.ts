@@ -78,6 +78,13 @@ export function siteOf(url: string): string {
   return `${parsed.protocol.slice(0, -1)}://${registrableDomain(host) ?? host}`;
 }
 
+/** The address a link through Facebook's redirector (`l.facebook.com/l.php?u=<address>`) leads to; any other URL as it is. */
+export function linkTarget(url: string): string {
+  if (!/^https?:\/\/l\.facebook\.com\/l\.php\?/i.test(url)) return url;
+  const target = new URL(url).searchParams.get("u");
+  return isHttpUrl(target) && URL.canParse(target) ? target : url;
+}
+
 /** An http(s) address (the only kind containers, rules and the restore gate deal with). */
 export const isHttpUrl = (url: string | null | undefined): url is string =>
   !!url && /^https?:\/\//i.test(url);
