@@ -375,6 +375,14 @@ container, try again with other extensions turned off.
   an OAuth flow in a plain tab that goes through a site with a rule for another container, or with no rule under `*`, is moved.
 - Rules are keyed by registrable domain (eTLD+1); a rule for `github.com` covers `gist.github.com` and cannot be
   narrowed to a subdomain. A site is never moved more than four times in ten seconds (loop guard).
+- **Single sign-on providers.** An `always` rule can be marked as a sign-in provider (not for `*`). A tab that gets to such a site
+  from a page (a link, a form, a redirect, a popup) stays where it is; only a navigation the user starts (typed address,
+  address-bar suggestion, bookmark), also when it redirects within the provider's site or to another provider site of the
+  same container, moves the tab into the rule's
+  container. The browser tells the two apart only once the page has committed. So a link you click yourself to a
+  provider's site (a "My Apple ID" link) stays where it is as well, and a typed address is opened twice, first where the
+  tab was: a sign-in link that works only once is then used up. Paste such a link into a tab that is already in the provider's container.
+  The provider's session stays in the container the sign-in began in, where a page with an embedded script of the provider can see it.
 - Rules for a container that is deleted are deleted with it.
 - **The `*` rule** (optional, one, always applied last, only when the site has no rule of its own) opens every other site in
   a container or outside containers (`plain`), so a container tab that goes anywhere else is moved like

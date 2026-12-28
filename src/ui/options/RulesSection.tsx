@@ -13,6 +13,7 @@ import { Button, Dot } from "../components/Button";
 import { More } from "../components/More";
 import { Select } from "../components/Select";
 import { TextField } from "../components/TextField";
+import { Checkbox } from "../components/Toggle";
 import { describeError } from "../format";
 import { IconShield } from "../icons";
 import { Accordion, type SectionState } from "./Accordion";
@@ -39,6 +40,7 @@ export const RulesSection = ({
   const [site, setSite] = useState("");
   const [chosenAction, setAction] = useState<RuleAction>("always");
   const [containerId, setContainerId] = useState<string | null>(null);
+  const [sso, setSso] = useState(false);
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,12 +84,18 @@ export const RulesSection = ({
     setError(null);
     try {
       const rule: DomainRule = needsContainer
-        ? { domain: checked.domain, action: "always", containerId: chosen!.id }
+        ? {
+            domain: checked.domain,
+            action: "always",
+            containerId: chosen!.id,
+            ...(sso && !fallback ? { sso: true } : {}),
+          }
         : { domain: checked.domain, action: action as "ask" | "plain" };
       await facetApi.setDomainRule(rule);
       await load();
       setNote(`Rule saved for ${checked.domain}.`);
       setSite("");
+      setSso(false);
       setTouched(false);
       document.getElementById("rule-site")?.focus(); // ready for the next rule
     } catch (e) {
@@ -111,6 +119,7 @@ export const RulesSection = ({
     setSite(rule.domain);
     setAction(rule.action);
     setContainerId(rule.containerId ?? null);
+    setSso(rule.sso ?? false);
     setNote(null);
     document.getElementById("rule-site")?.focus();
   };
@@ -133,6 +142,13 @@ export const RulesSection = ({
             in a container or outside containers. A tab that moves has already
             sent its first request from where it was, so that one request is not
             isolated.
+          </p>
+          <p>
+            Mark a site other sites sign in with as a “sign-in provider”: a tab
+            that a page sends there stays in its container, and only an address
+            you type or a bookmark follows the rule. Paste a sign-in link that
+            works only once into a tab that is already in the provider’s
+            container: a tab that has to move opens the address twice.
           </p>
         </More>
       </div>
@@ -198,6 +214,14 @@ export const RulesSection = ({
             {existing ? "Replace rule" : "Add rule"}
           </Button>
         </div>
+        {needsContainer && !fallback && (
+          <Checkbox
+            checked={sso}
+            onChange={setSso}
+            label="Sign-in provider"
+            description="Other sites sign in with this one. A tab a page sends here stays in its container; an address you type or a bookmark follows the rule."
+          />
+        )}
         {error && (
           <p class="fx-notice fx-notice--error" role="alert">
             {error}
@@ -236,7 +260,9 @@ export const RulesSection = ({
                     "Open outside containers"
                   ) : (
                     <>
-                      Always open in{" "}
+                      {rule.sso
+                        ? "Sign-in provider, opens in "
+                        : "Always open in "}
                       {target ? (
                         <>
                           <Dot color={CONTAINER_HEX[target.color]} />{" "}

@@ -535,17 +535,27 @@ export class Extras {
     }
   }
 
-  /** `webNavigation.onCommitted` of a main frame: a tab a rule takes out of its container leaves it now. */
-  async handleCommitted(details: {
-    tabId: number;
-    frameId: number;
-    url: string;
-  }): Promise<void> {
+  /**
+   * `webNavigation.onCommitted` of a main frame: a tab a rule takes out of its container leaves it now, and one the user
+   * (`byUser`) sent to a sign-in provider goes to the provider's container.
+   */
+  async handleCommitted(
+    details: {
+      tabId: number;
+      frameId: number;
+      url: string;
+      documentLifecycle?: string;
+      timeStamp?: number;
+    },
+    byUser: boolean,
+    redirected: boolean,
+  ): Promise<void> {
     if (details.frameId !== 0) return;
     await this.facet.ready;
     await this.ready;
     try {
       await this.engine.handleCommitted(details);
+      if (byUser) await this.engine.handleUserNavigation(details, redirected);
     } catch (error) {
       this.facet.log("error", "domain rule failed", String(error));
     }

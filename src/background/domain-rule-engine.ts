@@ -85,6 +85,8 @@ export class DomainRuleEngine {
 
   /** Tabs that leave their container once the navigation under way has committed (`handleCommitted`). */
   private readonly leaving = new Set<number>();
+  /** Site each tab's latest navigation started at: a server redirect may commit another one. */
+  private readonly started = new Map<number, string>();
 
   private readonly now: () => number;
 
@@ -136,6 +138,7 @@ export class DomainRuleEngine {
     this.children.delete(tabId);
     this.moving.delete(tabId);
     this.leaving.delete(tabId);
+    this.started.delete(tabId);
   }
 
   /**
@@ -172,17 +175,40 @@ export class DomainRuleEngine {
     if (shown === null) return;
     const outcome = await this.handleBeforeNavigate(
       { ...details, url: shown },
-      false,
+      { inPlace: false },
     );
     // The request may have left while the tab was still changing hands.
     if (outcome === "skipped" && this.deps.containerOf(tabId) === null)
       await this.deps.navigate(tabId, shown);
   }
 
-  /** `inPlace`: may a tab that leaves its container stay (false: that was tried)? */
+  /**
+   * The user started the navigation that has just committed (typed address, bookmark), the one kind that moves a tab to a
+   * sign-in provider's container. After a server redirect that holds only when it began at a provider of the same
+   * container (`google.com` -> `www.google.com`): from another site it is a step of a sign-in.
+   */
+  async handleUserNavigation(
+    details: NavigationDetails,
+    redirected: boolean,
+  ): Promise<"moved" | "asked" | "skipped"> {
+    const { tabId, url } = details;
+    const rules = this.deps.rules();
+    const rule = findRule(rules, url);
+    if (!rule?.sso) return "skipped";
+    const from = this.started.get(tabId);
+    const sameProvider = (r: DomainRule) =>
+      r.sso && r.domain === from && r.containerId === rule.containerId;
+    if (redirected && !rules.some(sameProvider)) return "skipped";
+    return this.handleBeforeNavigate(details, { direct: true });
+  }
+
+  /**
+   * `inPlace`: may a tab that leaves its container stay (false: that was tried)?
+   * `direct`: the user started this navigation (known once it has committed).
+   */
   async handleBeforeNavigate(
     details: NavigationDetails,
-    inPlace = true,
+    { inPlace = true, direct = false } = {},
   ): Promise<"moved" | "asked" | "skipped"> {
     const { tabId, frameId, url } = details;
     if (
@@ -194,6 +220,7 @@ export class DomainRuleEngine {
       return "skipped";
     const site = ruleKeyOf(url);
     if (site === null) return "skipped";
+    this.started.set(tabId, site);
 
     const childOfPopup = await this.childIsPopup(tabId);
     this.leaving.delete(tabId);
@@ -231,9 +258,12 @@ export class DomainRuleEngine {
     // The placement that gave a link's tab its parent's container is not a deliberate choice about the site it goes to.
     const inherited =
       child !== undefined && inParentsContainer && !childOfPopup;
-    const exempt = this.exemptions.check(tabId, current, site) && !inherited;
     const rule = findRule(this.deps.rules(), url);
-    if (!rule || exempt) return "skipped";
+    // A page may have sent the tab to the provider: it comes back to a site that keeps its exemption.
+    const signIn = rule?.sso === true && !direct;
+    const exempt =
+      this.exemptions.check(tabId, current, site, signIn) && !inherited;
+    if (!rule || exempt || signIn) return "skipped";
     // The fallback rule leaves a popup window alone for as long as it stays in its parent's container: a login in it
     // takes longer than the grace period, and replacing the popup would cut its `window.opener`.
     if (inParentsContainer && childOfPopup && isFallbackRule(rule))

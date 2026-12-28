@@ -43,12 +43,21 @@ export class Exemptions {
     entry.next = false;
   }
 
-  /** Is a navigation of the tab (now in `container`) to `site` exempt? Updates the entry as described above. */
-  check(tabId: number, container: ContainerId | null, site: string): boolean {
+  /**
+   * Is a navigation of the tab (now in `container`) to `site` exempt? Updates the entry as described above.
+   * `passing`: the tab only passes through `site` (a sign-in provider), so the visit does not end the exemption.
+   */
+  check(
+    tabId: number,
+    container: ContainerId | null,
+    site: string,
+    passing = false,
+  ): boolean {
     const entry = this.tabs.get(tabId);
     if (!entry) return false;
-    if (entry.container !== container || (entry.site !== site && !entry.next)) {
-      this.tabs.delete(tabId);
+    const known = entry.site === site || entry.next;
+    if (entry.container !== container || !known) {
+      if (entry.container !== container || !passing) this.tabs.delete(tabId);
       return false;
     }
     entry.site = site;

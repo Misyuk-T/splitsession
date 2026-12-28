@@ -37,9 +37,14 @@ export class ExemptionManager {
   }
 
   /** See `Exemptions.check`. Consuming a pending mark is persisted. */
-  check(tabId: number, container: ContainerId | null, site: string): boolean {
+  check(
+    tabId: number,
+    container: ContainerId | null,
+    site: string,
+    passing = false,
+  ): boolean {
     const known = this.book.has(tabId);
-    const exempt = this.book.check(tabId, container, site);
+    const exempt = this.book.check(tabId, container, site, passing);
     if (known) this.persist();
     return exempt;
   }
