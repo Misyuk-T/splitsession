@@ -11,6 +11,7 @@ function browserWith() {
   let nextTab = 500;
   let lastFocused: number | null = 1;
   const tabsIn = new Map<number, number[]>([[1, [10]]]);
+  const closedTabs = new Set<number>();
   const b = {
     windows: {
       get: vi.fn(async (id: number) => {
@@ -47,15 +48,21 @@ function browserWith() {
         tabsIn.set(w, [...(tabsIn.get(w) ?? []), id]);
         return { id, windowId: w, url: props.url, status: "complete" };
       }),
-      get: vi.fn(async (id: number) => ({
-        id,
-        windowId: 1,
-        url: "https://a.test/",
-        title: "T",
-        status: "complete",
-      })),
+      get: vi.fn(async (id: number) => {
+        if (closedTabs.has(id)) throw new Error("No tab with id");
+        return {
+          id,
+          windowId: 1,
+          url: "https://a.test/",
+          title: "T",
+          status: "complete",
+        };
+      }),
     },
-    close: (id: number) => void open.delete(id),
+    close: (id: number) => {
+      open.delete(id);
+      for (const tab of tabsIn.get(id) ?? []) closedTabs.add(tab);
+    },
     focus: (id: number | null) => void (lastFocused = id),
     openWindow: (id: number) => void open.add(id),
     tabsIn,
@@ -204,6 +211,72 @@ describe("AgentWindow", () => {
   });
 });
 
+describe("AgentWindow.open", () => {
+  /** The user closes the agents' window (100) as the next tab is made in it. */
+  async function closing() {
+    const s = setup();
+    await s.windowOf.resolve();
+    const made: (number | undefined)[] = [];
+    const create = (onFirst: () => void | Promise<never>) =>
+      vi.fn(async (windowId: number | undefined) => {
+        made.push(windowId);
+        const { id } = await s.b.tabs.create({ windowId });
+        if (made.length === 1) await onFirst();
+        return id;
+      });
+    return { ...s, made, create };
+  }
+  const refuse = () => Promise.reject(new Error("No window with id: 100."));
+
+  it("makes the tab in a new window when the closing one refuses it", async () => {
+    const { b, made, create, windowOf } = await closing();
+    // Chrome still finds the window for a moment after the refusal.
+    b.windows.get
+      .mockResolvedValueOnce({ id: 100, type: "normal" })
+      .mockResolvedValueOnce({ id: 100, type: "normal" });
+    const refused = create(() => {
+      b.close(100);
+      return refuse();
+    });
+    const tabId = await windowOf.open(undefined, refused);
+    expect(made).toEqual([100, 101]);
+    expect(b.tabsIn.get(101)).toEqual([tabId]); // and the blank tab is gone
+  });
+
+  it("makes the tab again when it went with the closing window", async () => {
+    const { b, made, create, windowOf } = await closing();
+    const tabId = await windowOf.open(
+      undefined,
+      create(() => b.close(100)),
+    );
+    expect(made).toEqual([100, 101]);
+    expect(b.tabsIn.get(101)).toEqual([tabId]);
+  });
+
+  it("passes the error on when the window stays, or when the agent chose it", async () => {
+    vi.useFakeTimers();
+    try {
+      const { b, made, create, windowOf } = await closing();
+      const failed = expect(
+        windowOf.open(undefined, create(refuse)),
+      ).rejects.toThrow("No window with id");
+      await vi.runAllTimersAsync();
+      await failed;
+      expect(made).toEqual([100]);
+
+      made.length = 0;
+      b.close(100);
+      await expect(windowOf.open(100, create(refuse))).rejects.toThrow(
+        "No window with id",
+      );
+      expect(made).toEqual([100]);
+      expect(b.windows.create).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("open_tab and open_in_container with the agents' window", () => {
   function routed(enabled = true) {
     const { b, windowOf, flag } = setup(enabled);
@@ -293,6 +366,48 @@ describe("open_tab and open_in_container with the agents' window", () => {
       "windowId",
     );
     expect(b.windows.create).not.toHaveBeenCalled();
+  });
+
+  /** The agent gets its answer at once; what the tool was doing goes on behind it. */
+  async function switchedOff(run: Promise<unknown>) {
+    await expect(run).rejects.toThrow("switched off");
+    await new Promise((r) => setTimeout(r));
+  }
+
+  it("open_tab makes no new window when the agent is switched off as the window closes", async () => {
+    const { router, b } = routed();
+    const off = new AbortController();
+    b.tabs.create.mockImplementationOnce(async () => {
+      b.close(100);
+      off.abort();
+      throw new Error("No window with id: 100.");
+    });
+    await switchedOff(
+      router.run(
+        "open_tab",
+        { url: "https://a.test/", wait: false },
+        { signal: off.signal },
+      ),
+    );
+    expect(b.tabs.create).toHaveBeenCalledTimes(1);
+    expect(b.windows.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("open_tab opens nothing when the agent is switched off while its window is made", async () => {
+    const { router, b } = routed();
+    const off = new AbortController();
+    b.windows.create.mockImplementationOnce(async () => {
+      off.abort();
+      return { id: 1, type: "normal", tabs: [] };
+    });
+    await switchedOff(
+      router.run(
+        "open_tab",
+        { url: "https://a.test/", wait: false },
+        { signal: off.signal },
+      ),
+    );
+    expect(b.tabs.create).not.toHaveBeenCalled();
   });
 
   it("an explicit windowId wins over the agents' window", async () => {
