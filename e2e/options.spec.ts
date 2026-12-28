@@ -289,6 +289,37 @@ test.describe("options page", () => {
     await page.close();
   });
 
+  test("domain rules: a site can be marked as a sign-in provider; editing the rule shows it again", async ({
+    facet,
+  }) => {
+    const W = await facet.container("Work");
+    const page = await openOptions(facet);
+    await page.getByLabel("Site").fill("github.com");
+    await pick(page, "Container", W.name);
+    const provider = page.getByRole("checkbox", { name: /Sign-in provider/ });
+    await expect(provider).not.toBeChecked();
+    await provider.click();
+    await page.getByRole("button", { name: "Add rule" }).click();
+    const row = page.getByTestId("rule-row").filter({ hasText: "github.com" });
+    await expect(row).toContainText(
+      new RegExp(`Sign-in provider, opens in\\s*${W.name}`),
+    );
+    expect(await facet.api<Rule[]>("listDomainRules")).toEqual([
+      { domain: "github.com", action: "always", containerId: W.id, sso: true },
+    ]);
+
+    await row
+      .getByRole("button", { name: /Edit the rule for github.com/ })
+      .click();
+    await expect(provider).toBeChecked();
+    // Only "always open in" has the setting; the rule for all other sites has none.
+    await pick(page, "What to do", "Ask me every time");
+    await expect(provider).toHaveCount(0);
+    await page.getByLabel("Site").fill("*");
+    await expect(provider).toHaveCount(0);
+    await page.close();
+  });
+
   test("domain rules: add, validate while typing, replace, edit and remove", async ({
     facet,
   }) => {

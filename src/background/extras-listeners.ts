@@ -3,6 +3,16 @@ import { browser } from "wxt/browser";
 import type { Extras } from "./extras";
 import { on } from "./on-event";
 
+/** `webNavigation` transition types of a navigation the user started in the tab: an address typed or picked, a bookmark. */
+const USER_NAVIGATIONS: ReadonlySet<string | undefined> = new Set([
+  "typed",
+  "auto_bookmark",
+  "generated",
+  "keyword",
+  "keyword_generated",
+  "start_page",
+]);
+
 /** Top-level, synchronous registration (like `registerListeners`), so each of these events wakes a stopped worker. */
 export function registerExtrasListeners(
   extras: Extras,
@@ -15,6 +25,14 @@ export function registerExtrasListeners(
   );
   on(nav.onCommitted, (d) => {
     if (d.frameId === 0) extras.handleTabRefresh(d.tabId);
+    const qualifiers = d.transitionQualifiers ?? [];
+    void extras.handleCommitted(
+      d,
+      USER_NAVIGATIONS.has(d.transitionType) &&
+        !qualifiers.includes("forward_back") && // comes with the page's original transition type
+        !qualifiers.includes("client_redirect"),
+      qualifiers.includes("server_redirect"),
+    );
   });
   on(b.tabs.onCreated, (tab) => {
     extras.handleTabCreated(tab);

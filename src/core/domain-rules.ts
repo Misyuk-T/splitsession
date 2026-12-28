@@ -9,8 +9,9 @@ import type { ContainerId } from "./types";
 /** `chrome.storage.local` key holding the rule list. */
 export const DOMAIN_RULES_KEY = "domainRules";
 /**
- * `chrome.storage.local` key of the rules older builds cannot read: the "*" rule and the `plain` rules. Kept apart from
- * `domainRules`, which holds only what every build understands, so a downgrade ignores these instead of choking on them.
+ * `chrome.storage.local` key of the rules older builds cannot read: the "*" rule, the `plain` rules and the sign-in
+ * providers. Kept apart from `domainRules`, which holds only what every build understands, so a downgrade ignores these
+ * instead of choking on them.
  */
 export const MORE_RULES_KEY = "domainRulesMore";
 
@@ -25,6 +26,11 @@ export interface DomainRule {
   domain: string;
   action: RuleAction;
   containerId?: ContainerId;
+  /**
+   * The site is a single sign-on provider (`always` rules only): a tab that gets there from another page (a link, a
+   * redirect, a popup) stays where it is; only a navigation the user starts (typed address, bookmark) follows the rule.
+   */
+  sso?: true;
 }
 
 export type DomainCheck =
@@ -99,7 +105,7 @@ export const isFallbackRule = (rule: DomainRule): boolean =>
  * and `moreRules`.
  */
 export const isBasicRule = (rule: DomainRule): boolean =>
-  rule.action !== "plain" && !isFallbackRule(rule);
+  rule.action !== "plain" && !isFallbackRule(rule) && !rule.sso;
 
 /** The rule that applies to a URL, if any: the rule of its site, else the fallback rule. */
 export function findRule(
@@ -132,6 +138,13 @@ export function validateRule(
     ? ({ ok: true, domain: FALLBACK_DOMAIN } as const)
     : normalizeRuleDomain(r.domain);
   if (!domain.ok) return { ok: false, message: domain.message };
+  if (r.sso !== undefined && typeof r.sso !== "boolean")
+    return { ok: false, message: 'A rule\'s "sso" must be true or false.' };
+  if (r.sso && (r.action !== "always" || fallback))
+    return {
+      ok: false,
+      message: 'A single sign-on provider needs "always open in" and a site.',
+    };
   if (r.action === "ask" && !fallback)
     return { ok: true, rule: { domain: domain.domain, action: "ask" } };
   if (r.action === "plain")
@@ -153,6 +166,7 @@ export function validateRule(
       domain: domain.domain,
       action: "always",
       containerId: r.containerId,
+      ...(r.sso ? { sso: true } : {}),
     },
   };
 }
@@ -222,7 +236,8 @@ export function isDomainRule(x: unknown): x is DomainRule {
   return (
     r.action === "always" &&
     typeof r.containerId === "string" &&
-    r.containerId !== ""
+    r.containerId !== "" &&
+    (r.sso === undefined || (r.sso === true && r.domain !== FALLBACK_DOMAIN))
   );
 }
 

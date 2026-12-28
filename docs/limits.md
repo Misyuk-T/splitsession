@@ -348,6 +348,15 @@ container, try again with other extensions turned off.
   popup it opened sees it `closed`. The loop guard's history moves with the tab. **Not covered:** the popup's "Reopen
   in container" and `assignTab` through the API still put the *existing* tab in the container and reload it, so a
   tab that has an opener keeps it there (the user chose that move on this very tab; same hole, not yet fixed).
+  **Leaving a container for none** is the exception: the tab stays, with its back/forward history, unless a page
+  opened it from another tab that is still open, or it opened one (as far as Chrome reports it; such a tab is replaced
+  as above, since the other window may hold a reference to its document). The new page loads in the container first,
+  and once it has committed an empty page takes its place, so that neither it nor the old page is there any more to send
+  a request as the real profile. Then the tab leaves, and the address is loaded a second time, so the page's scripts may
+  run twice. A page reached by submitting a form is loaded by its address instead of being sent again. Going Back to a site with a rule
+  is a navigation of a plain tab like any other: the site's rule opens it in a fresh tab of its container (the history
+  ends there), and its first request has left with the real profile's cookies (measured), so the site can see the
+  address of the container's page, a search for example, from the real profile.
   The request that triggered the rule has already left, as whatever the tab was before
   (a plain tab: the real profile; a tab of another container: that container). Its `Set-Cookie` is not imported into the
   new container, and for a plain tab it may reach the real profile's cookie store. The same hole as `#ctr=`. The "ask"
@@ -369,10 +378,18 @@ container, try again with other extensions turned off.
   an OAuth flow in a plain tab that goes through a site with a rule for another container, or with no rule under `*`, is moved.
 - Rules are keyed by registrable domain (eTLD+1); a rule for `github.com` covers `gist.github.com` and cannot be
   narrowed to a subdomain. A site is never moved more than four times in ten seconds (loop guard).
+- **Single sign-on providers.** An `always` rule can be marked as a sign-in provider (not for `*`). A tab that gets to such a site
+  from a page (a link, a form, a redirect, a popup) stays where it is; only a navigation the user starts (typed address,
+  address-bar suggestion, bookmark), also when it redirects within the provider's site or to another provider site of the
+  same container, moves the tab into the rule's
+  container. The browser tells the two apart only once the page has committed. So a link you click yourself to a
+  provider's site (a "My Apple ID" link) stays where it is as well, and a typed address is opened twice, first where the
+  tab was: a sign-in link that works only once is then used up. Paste such a link into a tab that is already in the provider's container.
+  The provider's session stays in the container the sign-in began in, where a page with an embedded script of the provider can see it.
 - Rules for a container that is deleted are deleted with it.
 - **The `*` rule** (optional, one, always applied last, only when the site has no rule of its own) opens every other site in
-  a container or outside containers (`plain`), so a container tab that goes anywhere else is replaced by a fresh tab like
-  any other move; without it a site without a rule stays where it is. A tab that was placed on purpose keeps its
+  a container or outside containers (`plain`), so a container tab that goes anywhere else is moved like
+  by any other rule; without it a site without a rule stays where it is. A tab that was placed on purpose keeps its
   exemption (see above), and a popup window opened by a container page is not moved by `*` while it stays in its parent's container
   (a login in a popup outlasts the five seconds). Any other cross-site hop of a container tab, including a client-side
   step of a single sign-on flow in the same tab, is moved, and the session in it may break. The request that
