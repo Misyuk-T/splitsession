@@ -237,6 +237,12 @@ Privacy: https://misyuk-t.github.io/splitsession/privacy
 ### Release note for this update (store "What's new" / GitHub Release)
 
 ```
+Version 0.2.4 improves domain rules so links from containers follow site rules, tabs leaving a container keep Back history, outbound links on Facebook follow the target site rule, and sites can be marked as sign-in providers. Adds a Clear cookies button when editing a container, fixes a session restore bug that could reset container colour to blue, and handles tabs opened as the agents' window closes. No new permissions.
+```
+
+Earlier (0.2.3):
+
+```
 Version 0.2.3: right-click a link and choose "Open link in container" to open it in a new tab with the account of the container you pick. The popup can sort containers by creation, name or recent use. Domain rules gain an optional "*" rule for every site without a rule of its own, and a site can be kept outside containers. Also fixes a cookie issue that could break some sign-in pages in container tabs, and tidies Settings into foldable sections. The update adds the "contextMenus" permission, which shows no prompt.
 ```
 
