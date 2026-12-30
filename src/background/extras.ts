@@ -67,6 +67,8 @@ export class Extras {
   private readonly reopener: TabReopener;
   /** True once the worker has loaded: assignments before that are the restore of tabs after a browser start, not use. */
   private started = false;
+  /** True once `adoptExisting()` has finished restoring ownership and normalising restored groups. */
+  private groupsReady = false;
   ready!: Promise<void>;
 
   constructor(
@@ -288,7 +290,8 @@ export class Extras {
       this.started = true;
       void this.menu.rebuild(this.facet.containers.list());
       await this.saved.start();
-      void this.groups.adoptExisting(); // groups Chrome kept through a restart; titles of earlier versions get the glyph
+      await this.groups.adoptExisting(); // groups Chrome kept through a restart; titles of earlier versions get the glyph
+      this.groupsReady = true;
       const tabIds = [
         ...this.facet.tabs.entries().map(([id]) => id),
         ...this.facet.restore.heldIds(),
@@ -496,11 +499,13 @@ export class Extras {
     title?: string;
     color: string;
   }): void {
+    const beforeReady = !this.groupsReady;
     void this.facet.ready
       .then(() => this.ready)
       .then(() => {
         if (__FULL__ && this.groups.takeMarkEcho(group)) return;
         this.guard.scheduleSweep();
+        if (beforeReady && !this.groups.wasLoadedOwned(group.id)) return;
         return this.groups.groupUpdated(group);
       });
   }

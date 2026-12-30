@@ -124,6 +124,8 @@ const EXPECTED_TTL_MS = 10_000;
 export class TabGroupProjection {
   /** groupId -> container it was made for. */
   private owned = new Map<number, ContainerId>();
+  /** Group IDs already owned in `storage.session` when `load()` ran (in-session worker wake, not session restore). */
+  private loadedOwned = new Set<number>();
   private queue: Promise<unknown> = Promise.resolve();
   /** groupId -> updates SplitSession made and whose echo (`tabGroups.onUpdated`) has not been seen. */
   private expected = new Map<
@@ -158,10 +160,16 @@ export class TabGroupProjection {
           this.owned.set(Number(id), container);
       }
     }
+    this.loadedOwned = new Set(this.owned.keys());
   }
 
   ownedGroups(): Array<[number, ContainerId]> {
     return [...this.owned];
+  }
+
+  /** True when this group was already owned in `storage.session` when the worker started. */
+  wasLoadedOwned(groupId: number): boolean {
+    return this.loadedOwned.has(groupId);
   }
 
   // ---- entry points (each is serialised, so two events never create two groups for one container) ----
@@ -202,8 +210,8 @@ export class TabGroupProjection {
       if (id === null || !this.deps.container(id)) return null;
       if (!this.owned.has(groupId) && this.deps.settings().tabGroups) {
         this.owned.set(groupId, id);
-        await this.persist();
         await this.normalise(groupId, group!); // a title of an earlier version gets the glyph
+        await this.persist();
       }
       return id;
     }, null);
@@ -294,8 +302,11 @@ export class TabGroupProjection {
         if (this.owned.get(group.id) !== id) {
           this.owned.set(group.id, id);
           changed = true;
+          await this.normalise(group.id, group);
+        } else if (__FULL__) {
+          // Already owned in `storage.session` (in-session wake): keep live colour so a pending user edit is not reverted.
+          await this.clearLeftoverMark(group);
         }
-        await this.normalise(group.id, group);
       }
       if (changed) await this.persist();
     });
@@ -468,6 +479,7 @@ export class TabGroupProjection {
       return; // closed meanwhile
     }
     if (tab.pinned) return; // Chrome cannot group pinned tabs
+    let adopted = false;
     if (tab.groupId >= 0 && !this.owned.has(tab.groupId)) {
       // A group Chrome brought back with this container's marker (session restore, a saved group opened again).
       const group = await this.deps.tabGroups
@@ -475,21 +487,29 @@ export class TabGroupProjection {
         .catch(() => null);
       if (group && decodeGroupMarker(group.title) === containerId) {
         this.owned.set(tab.groupId, containerId);
-        await this.persist();
+        adopted = true;
         force = true;
       }
     }
 
     if (tab.groupId >= 0 && this.owned.get(tab.groupId) === containerId) {
-      if (force)
-        await this.applyGroup(
-          tab.groupId,
-          this.wantedFor(container, tab.groupId),
-        ).catch(() => {});
+      if (force) {
+        try {
+          await this.applyGroup(
+            tab.groupId,
+            this.wantedFor(container, tab.groupId),
+          );
+        } catch {
+          // best effort
+        } finally {
+          if (adopted) await this.persist();
+        }
+      }
       return; // already where it belongs
     }
 
     let groupId = await this.groupFor(containerId, tab.windowId);
+    let created = false;
     if (groupId === null) {
       groupId = await this.retrying(() =>
         this.deps.tabs.group({
@@ -498,13 +518,17 @@ export class TabGroupProjection {
         }),
       );
       this.owned.set(groupId, containerId);
-      await this.persist();
+      created = true;
     } else {
       await this.retrying(() =>
         this.deps.tabs.group({ tabIds: [tabId], groupId: groupId! }),
       );
     }
-    await this.applyGroup(groupId, this.wantedFor(container, groupId));
+    try {
+      await this.applyGroup(groupId, this.wantedFor(container, groupId));
+    } finally {
+      if (created) await this.persist();
+    }
   }
 
   /** The group this module keeps for the container in that window, if it still exists. */
@@ -544,6 +568,7 @@ export class TabGroupProjection {
      */
     after: { title: string; color: string } | null = null,
   ): Promise<void> {
+    if (!quiet) this.editGen.delete(groupId);
     const entry = {
       title: wanted.title ?? after?.title ?? "",
       color: wanted.color ?? after?.color,
@@ -574,7 +599,11 @@ export class TabGroupProjection {
         e.title === (group.title ?? "") &&
         (e.color === undefined || e.color === group.color),
     );
-    if (index !== -1) live.splice(index, 1);
+    if (index !== -1) {
+      const [matched] = live.splice(index, 1);
+      // An echo of our own authoritative write supersedes any earlier partial/stale update waiting to settle.
+      if (matched && matched.quiet !== true) this.editGen.delete(group.id);
+    }
     if (live.length > 0) this.expected.set(group.id, live);
     else this.expected.delete(group.id);
     return index !== -1;
@@ -750,11 +779,9 @@ export class TabGroupProjection {
         { groupId, container: container.name, typed, reason: check.message },
       );
     }
-    // The colour is the one the event reported too (the mark never writes colours: whatever it says is the user's choice).
-    const color = containerColorOfGroup(
-      seen.color ?? group.color,
-      container.color,
-    );
+    // Unlike title (which the agent mark may rewrite), SplitSession never quietly rewrites colour, so read the live
+    // group colour instead of `seen.color` to keep a stale session-restore or split update from resetting the container.
+    const color = containerColorOfGroup(group.color, container.color);
     if (color !== null && color !== container.color) patch.color = color;
 
     if (patch.name !== undefined || patch.color !== undefined) {

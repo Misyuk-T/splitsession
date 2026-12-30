@@ -1327,4 +1327,224 @@ describe("TabGroupProjection", () => {
       await startup.setActivity(50, false);
     });
   });
+
+  describe("session restore colour preservation", () => {
+    afterEach(() => vi.useRealTimers());
+
+    function makeYellowSetup(editSettleMs = 0) {
+      const chrome = new FakeChrome();
+      const book = new Map<string, Container>([
+        ["muse", { id: "muse", name: "Muse", color: "yellow", createdAt: 1 }],
+      ]);
+      const area = new MemoryStorageArea();
+      const state: Settings = {
+        tabGroups: true,
+        titlePrefix: true,
+        strictMode: true,
+        showNameToPages: true,
+        agentBridge: false,
+        agentActivity: true,
+        agentWindow: true,
+        restoreTabs: true,
+        markOutsideGroup: true,
+        rememberTabs: true,
+      };
+      const projection = new TabGroupProjection({
+        tabs: chrome.api.tabs,
+        tabGroups: {
+          ...chrome.api.tabGroups,
+          query: async () => [...chrome.groups.values()],
+        },
+        area,
+        settings: () => state,
+        container: (id) => book.get(id),
+        containers: () => [...book.values()],
+        updateContainer: async (id, patch) => {
+          const c = book.get(id);
+          if (!c) throw new Error("no container");
+          Object.assign(c, patch);
+        },
+        containerTabs: () => [],
+        log: () => {},
+        delay: async () => {},
+        editSettleMs,
+      });
+      return { chrome, book, area, projection };
+    }
+
+    it("split Chrome update (title with stale blue, then echo with yellow) cancels pending edit and keeps yellow", async () => {
+      vi.useFakeTimers();
+      const { chrome, book, projection } = makeYellowSetup(30);
+      await projection.load();
+      chrome.addTab(1);
+      await projection.tabAssigned(1, "muse");
+      const id = chrome.tabs.get(1)!.groupId;
+      expect(chrome.groups.get(id)!.color).toBe("yellow");
+
+      // Re-apply authoritative state; simulate Chrome firing a partial update with old blue before the yellow echo.
+      const pending = projection.containerUpdated(book.get("muse")!);
+      await pending;
+      const stale = projection.groupUpdated({
+        id,
+        title: groupTitle("Muse", "muse"),
+        color: "blue",
+      });
+      // Now Chrome delivers the matching echo of our authoritative write.
+      await projection.groupUpdated({
+        id,
+        title: groupTitle("Muse", "muse"),
+        color: "yellow",
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      await stale;
+      await projection.idle();
+      expect(book.get("muse")!.color).toBe("yellow");
+      expect(chrome.groups.get(id)!.color).toBe("yellow");
+    });
+
+    it("authoritative applyGroup cancels a pending user edit, while quiet blink writes do not", async () => {
+      vi.useFakeTimers();
+      const { chrome, book, projection } = makeYellowSetup(30);
+      await projection.load();
+      chrome.addTab(1);
+      await projection.tabAssigned(1, "muse");
+      const id = chrome.tabs.get(1)!.groupId;
+
+      // User starts recolouring to green; before it settles, an authoritative containerUpdated cancels it.
+      chrome.groups.get(id)!.color = "green";
+      const cancelled = projection.groupUpdated({
+        id,
+        title: groupTitle("Muse", "muse"),
+        color: "green",
+      });
+      await projection.containerUpdated(book.get("muse")!);
+      await vi.advanceTimersByTimeAsync(100);
+      await cancelled;
+      await projection.idle();
+      expect(book.get("muse")!.color).toBe("yellow");
+
+      // Now user recolours to orange; a quiet agent-activity mark write must NOT cancel that edit.
+      chrome.groups.get(id)!.color = "orange";
+      const kept = projection.groupUpdated({
+        id,
+        title: groupTitle("Muse", "muse"),
+        color: "orange",
+      });
+      await projection.setActivity(id, true);
+      await vi.advanceTimersByTimeAsync(100);
+      await kept;
+      await projection.idle();
+      expect(book.get("muse")!.color).toBe("orange");
+      await projection.setActivity(id, false);
+    });
+
+    it("syncEdited reads live group.color so a stale seen.color=blue cannot overwrite a yellow container", async () => {
+      const { chrome, book, projection } = makeYellowSetup(0);
+      await projection.load();
+      chrome.addTab(1);
+      await projection.tabAssigned(1, "muse");
+      const id = chrome.tabs.get(1)!.groupId;
+
+      // Live group is yellow, event carried stale blue.
+      await projection.groupUpdated({
+        id,
+        title: groupTitle("Muse", "muse"),
+        color: "blue",
+      });
+      await projection.idle();
+      expect(book.get("muse")!.color).toBe("yellow");
+
+      // Real user recolour: live group IS green -> syncs.
+      chrome.groups.get(id)!.color = "green";
+      await projection.groupUpdated({
+        id,
+        title: groupTitle("Muse", "muse"),
+        color: "green",
+      });
+      await projection.idle();
+      expect(book.get("muse")!.color).toBe("green");
+    });
+
+    it("adoptExisting does not revert colour of a group already owned in storage.session and reports wasLoadedOwned=true", async () => {
+      const { chrome, book, area, projection } = makeYellowSetup(0);
+      chrome.groups.set(50, {
+        id: 50,
+        windowId: 1,
+        title: groupTitle("Muse", "muse"),
+        color: "green",
+      });
+      chrome.addTab(1, 1, { groupId: 50 });
+      await area.set({ [OWNED_GROUPS_KEY]: { 50: "muse" } });
+
+      await projection.load();
+      expect(projection.wasLoadedOwned(50)).toBe(true);
+      expect(projection.wasLoadedOwned(99)).toBe(false);
+
+      await projection.adoptExisting();
+      expect(chrome.groups.get(50)!.color).toBe("green");
+
+      // The user's recolour wakes the worker and still syncs to the container.
+      await projection.groupUpdated({
+        id: 50,
+        title: groupTitle("Muse", "muse"),
+        color: "green",
+      });
+      await projection.idle();
+      expect(book.get("muse")!.color).toBe("green");
+    });
+
+    it("ensures newly created group is not persisted before applyGroup writes the container colour", async () => {
+      const chrome = new FakeChrome();
+      const book = new Map<string, Container>([
+        ["muse", { id: "muse", name: "Muse", color: "yellow", createdAt: 1 }],
+      ]);
+      const area = new MemoryStorageArea();
+      const events: string[] = [];
+      const realSet = area.set.bind(area);
+      area.set = async (items) => {
+        events.push("persist");
+        return realSet(items);
+      };
+      const realUpdate = chrome.api.tabGroups.update;
+      const projection = new TabGroupProjection({
+        tabs: chrome.api.tabs,
+        tabGroups: {
+          ...chrome.api.tabGroups,
+          update: async (id, props) => {
+            events.push("update");
+            return realUpdate(id, props);
+          },
+          query: async () => [...chrome.groups.values()],
+        },
+        area,
+        settings: () =>
+          ({
+            tabGroups: true,
+            titlePrefix: true,
+            strictMode: true,
+            showNameToPages: true,
+            agentBridge: false,
+            agentActivity: true,
+            agentWindow: true,
+            restoreTabs: true,
+            markOutsideGroup: true,
+            rememberTabs: true,
+          }) as Settings,
+        container: (id) => book.get(id),
+        containers: () => [...book.values()],
+        updateContainer: async () => {},
+        containerTabs: () => [],
+        log: () => {},
+        delay: async () => {},
+        editSettleMs: 0,
+      });
+      await projection.load();
+      chrome.addTab(1);
+      await projection.tabAssigned(1, "muse");
+      expect(events).toEqual(["update", "persist"]);
+      expect(chrome.groups.get(chrome.tabs.get(1)!.groupId)!.color).toBe(
+        "yellow",
+      );
+    });
+  });
 });
