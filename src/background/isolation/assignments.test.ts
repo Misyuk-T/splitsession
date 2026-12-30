@@ -106,4 +106,36 @@ describe("unassign", () => {
     expect(invalidate).toHaveBeenCalledTimes(2);
     expect(emit).not.toHaveBeenCalled();
   });
+
+  it("does not restore a closed tab record when rule invalidation fails", async () => {
+    const rec = { containerId: "work", url: site, windowId: 1, activeSince: 5 };
+    const set = vi.fn();
+    const del = vi.fn();
+    const emit = vi.fn();
+    const log = vi.fn();
+    const invalidate = vi.fn(async () => false);
+    const assignments = new Assignments({
+      b: { tabs: { get: vi.fn() } },
+      containers: { get: () => ({}) },
+      scripts: { hold: () => () => {}, ensure: vi.fn() },
+      tabs: { get: () => rec, set, delete: del, update: vi.fn() },
+      restore: { clearSync: () => false, afterAssign: vi.fn() },
+      rules: { invalidate, isInstalled: () => true },
+      swPolicy: { noteContainerOrigin: vi.fn() },
+      log,
+      events: { emit },
+    } as unknown as AssignmentsDeps);
+
+    await expect(
+      assignments.unassign(42, { removed: true }),
+    ).resolves.toBeUndefined();
+    expect(del).toHaveBeenCalledExactlyOnceWith(42);
+    expect(set).not.toHaveBeenCalled();
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith({
+      type: "tab-unassigned",
+      tabId: 42,
+      containerId: "work",
+    });
+  });
 });

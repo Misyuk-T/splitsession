@@ -154,6 +154,7 @@ export class Extras {
         // The page has loaded in the container: it must be gone before the tab is anything else.
         const instead = await blankPage(b, tabId, url);
         if (instead !== null) return instead;
+        if (this.windowLinks.has(tabId)) return url;
         const watch = watchNavigation(b, tabId);
         let elsewhere: string | null = null;
         try {
@@ -161,6 +162,7 @@ export class Extras {
           const containerId = facet.getTabContainer(tabId);
           if (containerId !== null)
             await this.groups.tabUnassigned(tabId, containerId);
+          if (this.windowLinks.has(tabId)) return watch.stop() ?? url;
           try {
             await facet.assignTab(tabId, null);
           } catch (error) {

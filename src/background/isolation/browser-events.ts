@@ -132,7 +132,9 @@ export class BrowserEvents {
     this.d.capture.forgetTab(tabId);
     this.d.containerRules.forgetTab(tabId);
     this.d.ctr.forgetTab(tabId);
-    void this.d.ready().then(() => this.d.assignments.unassign(tabId));
+    void this.d
+      .ready()
+      .then(() => this.d.assignments.unassign(tabId, { removed: true }));
   }
 
   handleTabReplaced(addedTabId: number, removedTabId: number): void {

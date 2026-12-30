@@ -706,4 +706,52 @@ describe("DomainRuleEngine", () => {
     expect(await nav(1, "https://notgithub.com/")).toBe("skipped");
     expect(events).toEqual([]);
   });
+
+  it("re-checks canLeaveInPlace on commit so a window link registered mid-navigation falls back to replaceTab", async () => {
+    const plain: DomainRule = { domain: "bank.test", action: "plain" };
+    const { nav, engine, tabs, unlinked, events } = setup([plain]);
+    tabs.set(1, "work");
+    unlinked.add(1);
+
+    expect(await nav(1, "https://bank.test/")).toBe("moved");
+    expect(events).toEqual([]);
+    // A related popup window appeared before commit.
+    unlinked.delete(1);
+    await engine.handleCommitted({
+      tabId: 1,
+      frameId: 0,
+      url: "https://bank.test/",
+    });
+    expect(events).toEqual(["replace 1 -> 100 null https://bank.test/"]);
+    expect(tabs.has(1)).toBe(false);
+    expect(tabs.get(100)).toBeNull();
+  });
+
+  it("fallback from leaveInPlace does not trip the loop guard when the initial move was the 4th action", async () => {
+    const plain: DomainRule = { domain: "bank.test", action: "plain" };
+    const { nav, engine, tabs, unlinked, instead, events } = setup([
+      ask,
+      plain,
+    ]);
+    // Exhaust 3 of the 4 allowed actions within 10s.
+    for (let i = 0; i < 3; i++) {
+      tabs.set(1, null);
+      expect(await nav(1, `https://reddit.com/${i}`)).toBe("asked");
+    }
+    events.length = 0;
+    tabs.set(1, "work");
+    unlinked.add(1);
+    instead.set(1, { url: "https://bank.test/", still: "in" });
+
+    // 4th action starts leaving in place; leaveInPlace fails and returns the same URL.
+    expect(await nav(1, "https://bank.test/")).toBe("moved");
+    await engine.handleCommitted({
+      tabId: 1,
+      frameId: 0,
+      url: "https://bank.test/",
+    });
+    expect(events).toEqual(["replace 1 -> 100 null https://bank.test/"]);
+    expect(tabs.has(1)).toBe(false);
+    expect(tabs.get(100)).toBeNull();
+  });
 });

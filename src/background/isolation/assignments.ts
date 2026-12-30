@@ -129,16 +129,23 @@ export class Assignments {
     return activeAt;
   }
 
-  async unassign(tabId: number): Promise<void> {
+  async unassign(tabId: number, { removed = false } = {}): Promise<void> {
     const rec = this.d.tabs.get(tabId);
     if (!rec) return;
     await this.d.tabs.delete(tabId);
     if (!(await this.d.rules.invalidate(rec.containerId))) {
-      await this.d.tabs.set(tabId, rec);
-      await this.d.rules.invalidate(rec.containerId);
-      throw new ContainerError(
-        "could not remove the container rules (declarativeNetRequest limit?)",
-      );
+      if (removed) {
+        this.d.log(
+          "warn",
+          `tab ${tabId} closed, but Chrome could not update the rules for ${rec.containerId}`,
+        );
+      } else {
+        await this.d.tabs.set(tabId, rec);
+        await this.d.rules.invalidate(rec.containerId);
+        throw new ContainerError(
+          "could not remove the container rules (declarativeNetRequest limit?)",
+        );
+      }
     }
     this.d.log("info", `tab ${tabId} left ${rec.containerId}`);
     this.d.events.emit({

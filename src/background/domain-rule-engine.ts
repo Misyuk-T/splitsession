@@ -163,6 +163,10 @@ export class DomainRuleEngine {
       decision.containerId !== null
     )
       return;
+    if (!this.deps.canLeaveInPlace(tabId)) {
+      await this.handleBeforeNavigate(details, { inPlace: false, retry: true });
+      return;
+    }
     this.deps.log("info", `domain rule: ${site} -> no container, same tab`);
     this.moving.add(tabId);
     let shown: string | null;
@@ -176,7 +180,7 @@ export class DomainRuleEngine {
     if (shown === null) return;
     const outcome = await this.handleBeforeNavigate(
       { ...details, url: shown },
-      { inPlace: false },
+      { inPlace: false, retry: shown === url },
     );
     // The request may have left while the tab was still changing hands.
     if (outcome === "skipped" && this.deps.containerOf(tabId) === null)
@@ -209,7 +213,7 @@ export class DomainRuleEngine {
    */
   async handleBeforeNavigate(
     details: NavigationDetails,
-    { inPlace = true, direct = false } = {},
+    { inPlace = true, direct = false, retry = false } = {},
   ): Promise<"moved" | "asked" | "skipped"> {
     const { tabId, frameId } = details;
     // A link on Facebook is judged by the site it leads to: the server redirect that takes it there is not judged.
@@ -273,7 +277,7 @@ export class DomainRuleEngine {
       return "skipped";
     const decision = decideRule(rule, current);
     if (decision.kind === "none") return "skipped";
-    if (!this.allowAction(tabId)) {
+    if (!retry && !this.allowAction(tabId)) {
       this.deps.log(
         "warn",
         `domain rules: too many actions on tab ${tabId}, leaving it alone`,
