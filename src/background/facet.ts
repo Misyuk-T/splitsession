@@ -478,11 +478,25 @@ export class Facet {
       throw new ContainerError(`no container "${containerId}"`);
     const jar = this.containers.jar(containerId);
     const count = jar.size;
-    if (count === 0) return 0;
+    if (count === 0) {
+      if (
+        this.tabs.tabsOf(containerId).length > 0 &&
+        !(await this.rules.invalidate(containerId))
+      )
+        throw new ContainerError(
+          "could not update the active tab rules (declarativeNetRequest limit?)",
+        );
+      return 0;
+    }
     jar.clear();
     this.containers.touchJar(containerId);
-    if (this.tabs.tabsOf(containerId).length > 0)
-      await this.rules.invalidate(containerId);
+    if (
+      this.tabs.tabsOf(containerId).length > 0 &&
+      !(await this.rules.invalidate(containerId))
+    )
+      throw new ContainerError(
+        "cookies were cleared, but Chrome could not update the active tab rules. Try again.",
+      );
     this.log("info", `${count} cookies cleared from container ${containerId}`);
     return count;
   }

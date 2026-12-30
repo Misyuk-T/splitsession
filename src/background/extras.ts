@@ -69,6 +69,8 @@ export class Extras {
   private started = false;
   /** True once `adoptExisting()` has finished restoring ownership and normalising restored groups. */
   private groupsReady = false;
+  /** Serialises `onBeforeNavigate` and `onCommitted` per tab so a commit never outruns its navigation check after a worker wake. */
+  private readonly navQueue = new Map<number, Promise<void>>();
   ready!: Promise<void>;
 
   constructor(
@@ -153,13 +155,27 @@ export class Extras {
         const instead = await blankPage(b, tabId, url);
         if (instead !== null) return instead;
         const watch = watchNavigation(b, tabId);
-        // Out of the container's group first: the group guard would take a plain tab in it back into the container.
-        const containerId = facet.getTabContainer(tabId);
-        if (containerId !== null)
-          await this.groups.tabUnassigned(tabId, containerId);
-        await facet.assignTab(tabId, null);
-        await sleep(RULES_LAG_MS);
-        const elsewhere = watch.stop();
+        let elsewhere: string | null = null;
+        try {
+          // Out of the container's group first: the group guard would take a plain tab in it back into the container.
+          const containerId = facet.getTabContainer(tabId);
+          if (containerId !== null)
+            await this.groups.tabUnassigned(tabId, containerId);
+          try {
+            await facet.assignTab(tabId, null);
+          } catch (error) {
+            facet.log(
+              "warn",
+              `domain rule: could not unassign tab ${tabId} in place, opening a fresh tab`,
+              String(error),
+            );
+            return watch.stop() ?? url;
+          }
+          await sleep(RULES_LAG_MS);
+          elsewhere = watch.stop();
+        } finally {
+          watch.stop();
+        }
         if (elsewhere !== null) return elsewhere;
         onLeft();
         await replaceAddress(b, tabId, url).catch(() =>
@@ -523,6 +539,16 @@ export class Extras {
     void this.facet.ready.then(() => this.ready).then(() => this.guard.sweep());
   }
 
+  private enqueueNav(tabId: number, work: () => Promise<void>): Promise<void> {
+    const prev = this.navQueue.get(tabId) ?? Promise.resolve();
+    const next = prev.then(work, work);
+    const cleanup = next.finally(() => {
+      if (this.navQueue.get(tabId) === cleanup) this.navQueue.delete(tabId);
+    });
+    this.navQueue.set(tabId, cleanup);
+    return next;
+  }
+
   async handleBeforeNavigate(details: {
     tabId: number;
     frameId: number;
@@ -531,13 +557,15 @@ export class Extras {
     timeStamp?: number;
   }): Promise<void> {
     if (details.frameId !== 0) return;
-    await this.facet.ready;
-    await this.ready;
-    try {
-      await this.engine.handleBeforeNavigate(details);
-    } catch (error) {
-      this.facet.log("error", "domain rule failed", String(error));
-    }
+    await this.enqueueNav(details.tabId, async () => {
+      await this.facet.ready;
+      await this.ready;
+      try {
+        await this.engine.handleBeforeNavigate(details);
+      } catch (error) {
+        this.facet.log("error", "domain rule failed", String(error));
+      }
+    });
   }
 
   /**
@@ -556,14 +584,16 @@ export class Extras {
     redirected: boolean,
   ): Promise<void> {
     if (details.frameId !== 0) return;
-    await this.facet.ready;
-    await this.ready;
-    try {
-      await this.engine.handleCommitted(details);
-      if (byUser) await this.engine.handleUserNavigation(details, redirected);
-    } catch (error) {
-      this.facet.log("error", "domain rule failed", String(error));
-    }
+    await this.enqueueNav(details.tabId, async () => {
+      await this.facet.ready;
+      await this.ready;
+      try {
+        await this.engine.handleCommitted(details);
+        if (byUser) await this.engine.handleUserNavigation(details, redirected);
+      } catch (error) {
+        this.facet.log("error", "domain rule failed", String(error));
+      }
+    });
   }
 
   handleCreatedNavigationTarget(details: {

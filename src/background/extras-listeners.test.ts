@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { browser } from "wxt/browser";
 
-import type { Extras } from "./extras";
+import { Extras } from "./extras";
 import { registerExtrasListeners } from "./extras-listeners";
 
 /** What the listener makes of a committed main-frame navigation: `[byUser, redirected]`. */
@@ -52,4 +52,45 @@ describe("committed navigations", () => {
     "a typed page reached by %s is not",
     (qualifier) => expect(judged("typed", qualifier)).toEqual([false, false]),
   );
+});
+
+describe("per-tab navigation serialisation", () => {
+  it("runs handleCommitted after handleBeforeNavigate for the same tab when both arrive before ready", async () => {
+    let releaseReady!: () => void;
+    const ready = new Promise<void>((r) => (releaseReady = r));
+    const order: string[] = [];
+    const extras = {
+      navQueue: new Map<number, Promise<void>>(),
+      enqueueNav: (
+        Extras.prototype as unknown as {
+          enqueueNav(tabId: number, work: () => Promise<void>): Promise<void>;
+        }
+      ).enqueueNav,
+      facet: { ready, log: vi.fn() },
+      ready,
+      engine: {
+        handleBeforeNavigate: async () => {
+          order.push("before:start");
+          await new Promise((r) => setTimeout(r, 20));
+          order.push("before:end");
+        },
+        handleCommitted: async () => {
+          order.push("committed");
+        },
+        handleUserNavigation: async () => {},
+      },
+    };
+    const details = { tabId: 7, frameId: 0, url: "https://example.test/" };
+    const p1 = Extras.prototype.handleBeforeNavigate.call(extras, details);
+    const p2 = Extras.prototype.handleCommitted.call(
+      extras,
+      details,
+      false,
+      false,
+    );
+    releaseReady();
+    await Promise.all([p1, p2]);
+    expect(order).toEqual(["before:start", "before:end", "committed"]);
+    expect(extras.navQueue.size).toBe(0);
+  });
 });

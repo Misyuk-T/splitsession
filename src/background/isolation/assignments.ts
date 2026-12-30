@@ -133,7 +133,13 @@ export class Assignments {
     const rec = this.d.tabs.get(tabId);
     if (!rec) return;
     await this.d.tabs.delete(tabId);
-    await this.d.rules.invalidate(rec.containerId);
+    if (!(await this.d.rules.invalidate(rec.containerId))) {
+      await this.d.tabs.set(tabId, rec);
+      await this.d.rules.invalidate(rec.containerId);
+      throw new ContainerError(
+        "could not remove the container rules (declarativeNetRequest limit?)",
+      );
+    }
     this.d.log("info", `tab ${tabId} left ${rec.containerId}`);
     this.d.events.emit({
       type: "tab-unassigned",

@@ -143,6 +143,8 @@ export class TabGroupProjection {
 
   /** groupId -> counter of the user's last edit, so only the last one of a burst is acted on. */
   private editGen = new Map<number, number>();
+  /** Monotonic edit counter so cancelling and deleting a group's entry never reuses an earlier generation number. */
+  private nextEditGen = 0;
   private readonly delay: (ms: number) => Promise<void>;
 
   constructor(private readonly deps: TabGroupDeps) {
@@ -257,13 +259,14 @@ export class TabGroupProjection {
   /**
    * The user changed one of our groups in Chrome's menu (`tabGroups.onUpdated`; call after `load`). Only groups SplitSession
    * keeps count (a restored group is taken over and set to the container's state, never the other way round). SplitSession's
-   * own updates, and collapsing, change nothing. The state this event reports is what the edit is read from (`syncEdited`), not
-   * the group as it is when the pause is over: a decoration written meanwhile (the agent mark) cannot take the edit with it.
+   * own updates, and collapsing, change nothing. Title is read from the event (`seen`) so a title-only decoration (the
+   * agent mark) cannot erase a rename, while colour is read live from the group (`syncEdited`) so a stale event cannot
+   * reset the container's colour.
    */
   groupUpdated(group: GroupState): Promise<void> {
     if (!this.owned.has(group.id) || this.consumeExpected(group))
       return Promise.resolve();
-    const gen = (this.editGen.get(group.id) ?? 0) + 1;
+    const gen = ++this.nextEditGen;
     this.editGen.set(group.id, gen);
     const pause = this.deps.editSettleMs ?? EDIT_SETTLE_MS;
     return (
@@ -524,10 +527,12 @@ export class TabGroupProjection {
         this.deps.tabs.group({ tabIds: [tabId], groupId: groupId! }),
       );
     }
-    try {
-      await this.applyGroup(groupId, this.wantedFor(container, groupId));
-    } finally {
-      if (created) await this.persist();
+    if (created || force || !this.editGen.has(groupId)) {
+      try {
+        await this.applyGroup(groupId, this.wantedFor(container, groupId));
+      } finally {
+        if (created) await this.persist();
+      }
     }
   }
 

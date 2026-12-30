@@ -202,6 +202,36 @@ test.describe("domain rules", () => {
     );
   });
 
+  test("a plain rule still takes a fast navigation out of its container after the worker slept", async ({
+    facet,
+  }) => {
+    const A = await facet.container("A");
+    const real = await facet.plain(
+      at("b.localhost", "/login?user=real-wake&next=/whoami"),
+    );
+    await expect(real.locator("#user")).toHaveText("real-wake");
+    const tab = await facet.openIn(
+      A.name,
+      at("a.localhost", "/login?user=contained&next=/whoami"),
+    );
+    await expect(tab.locator("#user")).toHaveText("contained");
+    await facet.api("setDomainRule", {
+      domain: "b.localhost",
+      action: "plain",
+    });
+    const tabId = await facet.tabIdOf(tab);
+
+    await facet.stopServiceWorker(tab);
+    await tab.evaluate(
+      (u) => void (location.href = u),
+      at("b.localhost", "/whoami?after=sleep"),
+    );
+    await expect(tab.locator("#user")).toHaveText("real-wake", {
+      timeout: 10_000,
+    });
+    expect(await facet.api("getTabContainer", tabId)).toBeNull();
+  });
+
   test("a page that loaded in the container before its tab left never sends a request as the real profile", async ({
     facet,
   }) => {

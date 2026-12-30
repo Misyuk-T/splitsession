@@ -80,3 +80,30 @@ describe("new tab assignment", () => {
     },
   );
 });
+
+describe("unassign", () => {
+  it("rolls back the tab record and throws without emitting when rule invalidation fails", async () => {
+    const rec = { containerId: "work", url: site, windowId: 1, activeSince: 5 };
+    const set = vi.fn();
+    const del = vi.fn();
+    const emit = vi.fn();
+    const invalidate = vi.fn(async () => false);
+    const assignments = new Assignments({
+      b: { tabs: { get: vi.fn() } },
+      containers: { get: () => ({}) },
+      scripts: { hold: () => () => {}, ensure: vi.fn() },
+      tabs: { get: () => rec, set, delete: del, update: vi.fn() },
+      restore: { clearSync: () => false, afterAssign: vi.fn() },
+      rules: { invalidate, isInstalled: () => true },
+      swPolicy: { noteContainerOrigin: vi.fn() },
+      log: vi.fn(),
+      events: { emit },
+    } as unknown as AssignmentsDeps);
+
+    await expect(assignments.unassign(42)).rejects.toThrow(/remove/);
+    expect(del).toHaveBeenCalledExactlyOnceWith(42);
+    expect(set).toHaveBeenCalledExactlyOnceWith(42, rec);
+    expect(invalidate).toHaveBeenCalledTimes(2);
+    expect(emit).not.toHaveBeenCalled();
+  });
+});

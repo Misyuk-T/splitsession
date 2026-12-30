@@ -1546,5 +1546,64 @@ describe("TabGroupProjection", () => {
         "yellow",
       );
     });
+
+    it("monotonic editGen prevents an earlier cancelled timer from colliding with a new edit", async () => {
+      vi.useFakeTimers();
+      const { chrome, book, projection } = makeYellowSetup(50);
+      await projection.load();
+      chrome.addTab(1);
+      await projection.tabAssigned(1, "muse");
+      const id = chrome.tabs.get(1)!.groupId;
+
+      // First edit starts (gen=1), then authoritative write cancels and deletes editGen entry.
+      chrome.groups.get(id)!.title = "⧉ Wor";
+      const first = projection.groupUpdated({
+        id,
+        title: "⧉ Wor",
+        color: "yellow",
+      });
+      await projection.containerUpdated(book.get("muse")!);
+
+      // Second edit starts right after (must get gen=2, NOT gen=1).
+      chrome.groups.get(id)!.title = "⧉ Work";
+      const second = projection.groupUpdated({
+        id,
+        title: "⧉ Work",
+        color: "yellow",
+      });
+
+      await vi.advanceTimersByTimeAsync(100);
+      await Promise.all([first, second]);
+      await projection.idle();
+      expect(book.get("muse")!.name).toBe("Work");
+    });
+
+    it("adding a tab to an existing group while a user recolour is settling preserves the new colour", async () => {
+      vi.useFakeTimers();
+      const { chrome, book, projection } = makeYellowSetup(50);
+      await projection.load();
+      chrome.addTab(1);
+      chrome.addTab(2);
+      await projection.tabAssigned(1, "muse");
+      const id = chrome.tabs.get(1)!.groupId;
+
+      // User recolours group to green (within 50ms settle window).
+      chrome.groups.get(id)!.color = "green";
+      const edit = projection.groupUpdated({
+        id,
+        title: groupTitle("Muse", "muse"),
+        color: "green",
+      });
+      // A new tab joins the same group before the edit settles.
+      await projection.tabAssigned(2, "muse");
+      expect(chrome.tabs.get(2)!.groupId).toBe(id);
+      expect(chrome.groups.get(id)!.color).toBe("green");
+
+      await vi.advanceTimersByTimeAsync(100);
+      await edit;
+      await projection.idle();
+      expect(book.get("muse")!.color).toBe("green");
+      expect(chrome.groups.get(id)!.color).toBe("green");
+    });
   });
 });
