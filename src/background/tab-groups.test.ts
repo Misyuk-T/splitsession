@@ -1493,6 +1493,23 @@ describe("TabGroupProjection", () => {
       expect(book.get("muse")!.color).toBe("green");
     });
 
+    it("adoptExisting restores both glyph and legacy stuck pulse colour when an already-owned group carries a leftover mark glyph", async () => {
+      const { chrome, area, projection } = makeYellowSetup(0);
+      chrome.groups.set(50, {
+        id: 50,
+        windowId: 1,
+        title: `🟣 Muse${groupMarker("muse")}`,
+        color: "pink",
+      });
+      chrome.addTab(1, 1, { groupId: 50 });
+      await area.set({ [OWNED_GROUPS_KEY]: { 50: "muse" } });
+
+      await projection.load();
+      await projection.adoptExisting();
+      expect(chrome.groups.get(50)!.title).toBe(groupTitle("Muse", "muse"));
+      expect(chrome.groups.get(50)!.color).toBe("yellow");
+    });
+
     it("ensures newly created group is not persisted before applyGroup writes the container colour", async () => {
       const chrome = new FakeChrome();
       const book = new Map<string, Container>([

@@ -306,9 +306,9 @@ export class TabGroupProjection {
           this.owned.set(group.id, id);
           changed = true;
           await this.normalise(group.id, group);
-        } else if (__FULL__) {
-          // Already owned in `storage.session` (in-session wake): keep live colour so a pending user edit is not reverted.
-          await this.clearLeftoverMark(group);
+        } else if (__FULL__ && hasMarkGlyph(group.title)) {
+          // A worker died mid-activity leaving a mark glyph behind: restore both the glyph and any legacy stuck pulse colour.
+          await this.normalise(group.id, group);
         }
       }
       if (changed) await this.persist();
