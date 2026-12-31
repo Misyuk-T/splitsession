@@ -9,6 +9,7 @@
 [![npm: splitsession-bridge](https://img.shields.io/npm/v/splitsession-bridge?label=npm%20bridge)](https://www.npmjs.com/package/splitsession-bridge)
 [![Chrome Web Store](https://img.shields.io/chrome-web-store/v/hhodioekcdmhpocjbkjnblmbmchddphf?label=chrome%20web%20store)](https://chromewebstore.google.com/detail/splitsession-multiple-log/hhodioekcdmhpocjbkjnblmbmchddphf)
 [![Website](https://img.shields.io/badge/site-misyuk--t.github.io-black)](https://misyuk-t.github.io/splitsession/)
+[![Glama MCP server](https://glama.ai/mcp/servers/Misyuk-T/splitsession/badges/score.svg)](https://glama.ai/mcp/servers/Misyuk-T/splitsession)
 [![Ko-fi](https://img.shields.io/badge/support-Ko--fi-black)](https://ko-fi.com/tomashdev)
 
 SplitSession is an open-source Manifest V3 extension that brings Firefox-style containers to Chrome. Keep several accounts of the same site open **side by side, in different tabs of one Chrome profile**: two Reddit accounts, a work and a personal Supabase, all logged in at the same moment, with no second profile and no second browser. Each container has its own cookies and page storage; a tab belongs to one container, and everything that tab does happens inside it.
