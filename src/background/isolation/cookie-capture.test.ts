@@ -843,5 +843,71 @@ describe("CookieCapture: pre-assignment XHR, untracked provenance, rotation, and
         .filter((c) => c.name === "csrf")
         .map((c) => c.value),
     ).toEqual(["1"]);
+
+    // Case C: old facet/cookie-write arrives before a full valid reload wakes worker 4 before load()
+    let resolveReadyC!: () => void;
+    const readyC = new Promise<void>((r) => {
+      resolveReadyC = r;
+    });
+    const worker4 = makeCapture(7_000, readyC);
+    worker4.quarantine(TAB, CID);
+    worker4.markQuarantineReload(TAB, 7_200);
+    // Simulate eviction with persisted quarantine on a fresh instance
+    const worker4Wake = makeCapture(7_500, readyC);
+    const oldWrite = handleContentMessage(
+      {
+        ready: () => readyC,
+        capture: worker4Wake,
+        tabs: { get: () => rec },
+      } as never,
+      { type: "facet/cookie-write", value: "who=real; Path=/", path: "/" },
+      { tab: { id: TAB }, frameId: 0, origin: HOST } as never,
+    );
+    const wakeReload4: WebRequestDetails = {
+      requestId: "wake-reload-4",
+      url: `${HOST}/home`,
+      method: "GET",
+      tabId: TAB,
+      type: "main_frame",
+      frameId: 0,
+      timeStamp: 7_600,
+    };
+    worker4Wake.noteSend({
+      ...wakeReload4,
+      requestHeaders: [{ name: "Cookie", value: "who=alice" }],
+    });
+    worker4Wake.noteResponse({
+      ...wakeReload4,
+      timeStamp: 7_700,
+      statusCode: 200,
+      responseHeaders: [],
+    });
+    worker4Wake.noteMainFrameCommitted(TAB, `${HOST}/home`, 7_800);
+    const newWrite = handleContentMessage(
+      {
+        ready: () => readyC,
+        capture: worker4Wake,
+        tabs: { get: () => rec },
+      } as never,
+      { type: "facet/cookie-write", value: "after=ok; Path=/", path: "/" },
+      { tab: { id: TAB }, frameId: 0, origin: HOST } as never,
+    );
+    await worker4Wake.load();
+    resolveReadyC();
+    expect(await oldWrite).toEqual({ ok: false });
+    expect((await newWrite) as { ok: boolean }).toMatchObject({ ok: true });
+    expect(worker4Wake.isQuarantined(TAB)).toBe(false);
+    expect(
+      jar
+        .all()
+        .filter((c) => c.name === "who")
+        .map((c) => c.value),
+    ).toEqual(["alice"]);
+    expect(
+      jar
+        .all()
+        .filter((c) => c.name === "after")
+        .map((c) => c.value),
+    ).toEqual(["ok"]);
   });
 });

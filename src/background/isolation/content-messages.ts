@@ -134,14 +134,15 @@ export async function handleContentMessage(
   sender: MessageSender,
 ): Promise<unknown> {
   const rawTabId = sender.tab?.id;
-  if (
+  const checkQuarantined =
     message.type === "facet/cookie-write" &&
     rawTabId !== undefined &&
-    rawTabId >= 0 &&
-    d.capture.isQuarantined(rawTabId)
-  )
-    return { ok: false };
+    rawTabId >= 0
+      ? d.capture.snapshotQuarantine(rawTabId)
+      : null;
+  if (checkQuarantined && checkQuarantined()) return { ok: false };
   await d.ready();
+  if (checkQuarantined && checkQuarantined()) return { ok: false };
   const tabId = sender.tab?.id;
   if (tabId === undefined || tabId < 0) return { ok: false };
   const rec = d.tabs.get(tabId);

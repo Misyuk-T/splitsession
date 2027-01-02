@@ -216,6 +216,22 @@ export class CookieCapture {
     return this.quarantined.has(tabId);
   }
 
+  /**
+   * Captures whether `tabId` is quarantined at this call's arrival order. When the worker is still loading session
+   * state, the verdict is evaluated at its exact position inside `earlyEvents` replay (before `ready()` resolves).
+   */
+  snapshotQuarantine(tabId: number): () => boolean {
+    if (this.loaded) {
+      const quarantined = this.quarantined.has(tabId);
+      return () => quarantined;
+    }
+    let quarantined = false;
+    this.earlyEvents.push(() => {
+      quarantined = this.quarantined.has(tabId);
+    });
+    return () => quarantined;
+  }
+
   isQuarantineAwaitingReload(tabId: number): boolean {
     const q = this.quarantined.get(tabId);
     return q !== undefined && q.allowedRequestId === null;
