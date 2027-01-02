@@ -252,6 +252,7 @@ export class Facet {
       ...core,
       rules: this.rules,
       detector: this.detector,
+      session,
     });
     this.ctr = new CtrMarkers({ ...core, detector: this.detector, assign });
     this.children = new PopupChildren({
@@ -340,6 +341,9 @@ export class Facet {
       else if (rec.activeSince === null)
         void this.tabs.update(tabId, { activeSince: now });
     }
+    await this.capture
+      .load()
+      .catch(logFailure(this.log, "cookie quarantine failed to load"));
     // Before the session rules: the gate's openers are compiled from what this decides.
     const startup = await this.restore
       .load(liveTabList, this.settings.restoreTabs)

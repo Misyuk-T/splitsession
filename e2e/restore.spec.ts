@@ -69,8 +69,7 @@ test.describe("container tabs that come back", () => {
       .toBe(A.id);
     await expect(restored.locator("#cookies")).toHaveText("who=alice");
     const sent = await cookiesFor(facet, "/whoami?t=reopen");
-    expect(sent.length).toBeGreaterThan(0);
-    expect(sent.every((c) => c === "who=alice")).toBe(true);
+    expect(sent).toEqual(["who=alice"]);
   });
 
   test("a closed SplitSession group opened again (saved group, simulated) comes back in its container; a look-alike group of the user’s does not", async ({

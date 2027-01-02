@@ -334,6 +334,8 @@ export class TabRestore {
       const tabId = tab.id!;
       const url = this.addressOf(tab);
       const wasBlocked = await this.isGateBlocked(tabId);
+      // Clear before assign() so afterAssign()'s reloadIfBlocked does not fire a competing reload ahead of the batch.
+      this.blocked.delete(tabId);
       this.deps.quarantine?.(tabId, containerId);
       let activeAt: number;
       try {
@@ -432,15 +434,27 @@ export class TabRestore {
     }
     remaining = afterStage2;
 
-    // Immutable snapshot before Stage 3 so redirect recovery never depends on Stage 3 traversal order.
+    // Immutable snapshot before Stage 3 so redirect recovery and Stage 4 exact-URL ambiguity never depend on traversal order.
+    const exactFallbackKeys = new Set(
+      remaining
+        .filter((tab) => {
+          const marker =
+            tab.groupId !== undefined && tab.groupId >= 0
+              ? decodeGroupMarker(groupTitleById.get(tab.groupId))
+              : null;
+          return marker === null || !this.deps.hasContainer(marker);
+        })
+        .map((tab) => gateKey(urlOf(tab)))
+        .filter((k): k is string => k !== null),
+    );
+    const stage3Records = ctx.records.filter(
+      (r) =>
+        !claimed.has(r.key) &&
+        !(r.prev && !r.inGroup && exactFallbackKeys.has(gateKey(r.url) ?? "")),
+    );
     const remainingPrevByContainer = new Map<ContainerId, RestoreRecord[]>();
-    for (const r of ctx.records) {
-      if (
-        claimed.has(r.key) ||
-        !r.prev ||
-        !this.deps.hasContainer(r.containerId)
-      )
-        continue;
+    for (const r of stage3Records) {
+      if (!r.prev || !this.deps.hasContainer(r.containerId)) continue;
       const list = remainingPrevByContainer.get(r.containerId);
       if (list) list.push(r);
       else remainingPrevByContainer.set(r.containerId, [r]);
@@ -463,13 +477,13 @@ export class TabRestore {
       );
     }
 
-    // Stage 3: shifted marked-group matches against unclaimed records and split-view constraints.
+    // Stage 3: shifted marked-group matches against unclaimed records not reserved for Stage 4 exact-URL ambiguity.
     const afterStage3: TabLike[] = [];
     for (const tab of remaining) {
       const result = matchRestoredTab(toLive(tab), {
         ...ctx,
         stage: "shifted-group",
-        records: ctx.records.filter((r) => !claimed.has(r.key)),
+        records: stage3Records.filter((r) => !claimed.has(r.key)),
         blockedSplitViews,
       });
       if (result.kind === "container") {
@@ -992,6 +1006,8 @@ export class TabRestore {
     const onHeldPage = heldPageTarget(urlOf(tab), this.deps.heldPage) !== null;
     if (result.kind === "container") {
       const wasBlocked = await this.isGateBlocked(tabId);
+      // Clear before assign() so afterAssign()'s reloadIfBlocked does not fire a competing reload ahead of the batch.
+      this.blocked.delete(tabId);
       this.deps.quarantine?.(tabId, result.containerId);
       let activeAt: number;
       try {

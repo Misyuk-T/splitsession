@@ -366,4 +366,81 @@ describe("TabRestore 0.2.5: staged matching, marked groups, quarantine, and reco
     f.restore.tabCommitted(10, U("inbox"), undefined);
     expect(f.restore.isWaiting(10)).toBe(false);
   });
+
+  it("blocked tab assigned during startup reloads only once (afterAssign does not double-reload)", async () => {
+    const tabs = [{ id: 10, windowId: 1, index: 0, url: U("inbox") }];
+    const f = make(tabs);
+    f.local.data.set(RESTORE_STATE_KEY, {
+      records: [{ key: "r1", containerId: "work", url: U("inbox"), at: 1 }],
+      windows: [],
+    });
+    expect(await f.restore.load(tabs, true)).toBe(true);
+    f.restore.requestFailed({
+      tabId: 10,
+      url: U("inbox"),
+      type: "main_frame",
+      error: "net::ERR_BLOCKED_BY_CLIENT",
+    });
+    // Put tab 10 in a marked group so it matches in Stage 2, and invoke afterAssign() inside assign like Assignments does.
+    f.groups.push({ id: 7, title: groupTitle("Work", "work") });
+    tabs[0] = { ...tabs[0]!, groupId: 7 } as (typeof tabs)[0];
+    f.setAssign(async (id) => {
+      f.restore.afterAssign(id);
+      return Date.now();
+    });
+    const pass = f.restore.startupPass();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pass;
+    expect(f.reloads).toEqual([[10, { bypassCache: true }]]);
+  });
+
+  it("Stage 3 does not steal an exact-URL prev record belonging to an ungrouped tab awaiting Stage 4", async () => {
+    const tabs = [
+      { id: 10, windowId: 1, index: 0, url: U("login"), groupId: 7 },
+      { id: 11, windowId: 2, index: 0, url: U("inbox"), groupId: -1 },
+    ];
+    const groups = [{ id: 7, title: groupTitle("Work", "work") }];
+    const f = make(tabs, groups);
+    f.local.data.set(RESTORE_STATE_KEY, {
+      records: [{ key: "r1", containerId: "work", url: U("inbox"), at: 1 }],
+      windows: [],
+    });
+    expect(await f.restore.load(tabs, true)).toBe(true);
+    const pass = f.restore.startupPass();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pass;
+    // Marked tab 10 restores by reloading /login (does NOT steal /inbox); ungrouped tab 11 stays held for the user.
+    expect(f.updates).toEqual([
+      [11, `${HELD}?u=${encodeURIComponent(U("inbox"))}`],
+    ]);
+    expect(f.reloads).toEqual([[10, { bypassCache: true }]]);
+    expect(f.restore.heldIds()).toEqual([11]);
+  });
+
+  it("Stage 3 claims an inGroup prev record so a plain ungrouped tab on the same URL is not falsely held", async () => {
+    const tabs = [
+      { id: 10, windowId: 1, index: 0, url: U("inbox"), groupId: -1 },
+      { id: 11, windowId: 2, index: 0, url: U("shifted"), groupId: 7 },
+    ];
+    const groups = [{ id: 7, title: groupTitle("Work", "work") }];
+    const f = make(tabs, groups);
+    f.local.data.set(RESTORE_STATE_KEY, {
+      records: [
+        {
+          key: "r1",
+          containerId: "work",
+          url: U("inbox"),
+          inGroup: true,
+          at: 1,
+        },
+      ],
+      windows: [],
+    });
+    expect(await f.restore.load(tabs, true)).toBe(true);
+    const pass = f.restore.startupPass();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pass;
+    expect(f.restore.heldIds()).toEqual([]);
+    expect(f.updates).toEqual([[11, U("inbox")]]);
+  });
 });

@@ -28,8 +28,11 @@ import {
   sameCookie,
 } from "../../engine/capture/stale-response";
 import type { SessionRuleManager } from "../../engine/dnr/session-rules";
+import type { StorageAreaLike } from "../../engine/storage/storage-area";
 import type { EngineCore, WebRequestDetails } from "./types";
 import { senderOrigin, senderTopLevelSite, siteOfHttp } from "./urls";
+
+export const QUARANTINE_SESSION_KEY = "cookieQuarantine";
 
 type MessageSender = Browser.runtime.MessageSender;
 
@@ -93,6 +96,7 @@ const cookieHeaderOf = (
 export interface CookieCaptureDeps extends EngineCore {
   rules: SessionRuleManager;
   detector: StaleNavigationDetector;
+  session?: StorageAreaLike;
   now?: () => number;
 }
 
@@ -143,6 +147,61 @@ export class CookieCapture {
 
   // ---------------------------------------------------------------- quarantine
 
+  /** Restores active quarantines after a service-worker eviction so delayed pre-reload responses stay blocked. */
+  async load(): Promise<void> {
+    if (!this.d.session) return;
+    const stored = (await this.d.session.get(QUARANTINE_SESSION_KEY))[
+      QUARANTINE_SESSION_KEY
+    ];
+    if (!stored || typeof stored !== "object") return;
+    let pruned = false;
+    for (const [rawId, value] of Object.entries(
+      stored as Record<string, unknown>,
+    )) {
+      const tabId = Number(rawId);
+      if (!Number.isInteger(tabId) || !value || typeof value !== "object") {
+        pruned = true;
+        continue;
+      }
+      const q = value as Partial<QuarantineState>;
+      const rec = this.d.tabs.get(tabId);
+      if (
+        !rec ||
+        typeof q.containerId !== "string" ||
+        rec.containerId !== q.containerId
+      ) {
+        pruned = true;
+        continue;
+      }
+      // Request IDs from a previous worker have no SendRecord in memory: reset allowedRequestId so only a fresh
+      // validated main-frame navigation can lift quarantine.
+      this.quarantined.set(tabId, {
+        containerId: q.containerId,
+        reloadStartedAt:
+          typeof q.reloadStartedAt === "number" ? q.reloadStartedAt : null,
+        allowedRequestId: null,
+        allowedUrl: null,
+        responseReceived: false,
+        committedUrl: null,
+      });
+    }
+    if (pruned) this.persistQuarantine();
+  }
+
+  private persistQuarantine(): void {
+    if (!this.d.session) return;
+    if (this.quarantined.size === 0) {
+      void this.d.session.remove(QUARANTINE_SESSION_KEY).catch(() => {});
+      return;
+    }
+    const serialized: Record<string, QuarantineState> = {};
+    for (const [tabId, state] of this.quarantined)
+      serialized[String(tabId)] = { ...state };
+    void this.d.session
+      .set({ [QUARANTINE_SESSION_KEY]: serialized })
+      .catch(() => {});
+  }
+
   isQuarantined(tabId: number): boolean {
     return this.quarantined.has(tabId);
   }
@@ -165,15 +224,18 @@ export class CookieCapture {
     for (const send of this.sends.values()) {
       if (send.tabId === tabId) send.quarantined = true;
     }
+    this.persistQuarantine();
   }
 
   markQuarantineReload(tabId: number, at: number): void {
     const q = this.quarantined.get(tabId);
-    if (q) q.reloadStartedAt = at;
+    if (!q) return;
+    q.reloadStartedAt = at;
+    this.persistQuarantine();
   }
 
   clearQuarantine(tabId: number): void {
-    this.quarantined.delete(tabId);
+    if (this.quarantined.delete(tabId)) this.persistQuarantine();
   }
 
   noteMainFrameError(tabId: number, requestId: string): void {
@@ -183,6 +245,7 @@ export class CookieCapture {
     q.allowedUrl = null;
     q.responseReceived = false;
     q.committedUrl = null;
+    this.persistQuarantine();
   }
 
   noteMainFrameCommitted(tabId: number, url: string, timeStamp: number): void {
@@ -197,6 +260,7 @@ export class CookieCapture {
       gateKey(url) === gateKey(q.committedUrl ?? undefined)
     ) {
       this.quarantined.delete(tabId);
+      this.persistQuarantine();
     }
   }
 
@@ -352,7 +416,7 @@ export class CookieCapture {
 
   forgetTab(tabId: number): void {
     this.recentResponses.delete(tabId);
-    this.quarantined.delete(tabId);
+    if (this.quarantined.delete(tabId)) this.persistQuarantine();
   }
 
   /** True when every cookie in a sent header exists in the container jar (or just rotated out): isolated request. */

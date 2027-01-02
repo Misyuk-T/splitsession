@@ -98,6 +98,8 @@ export class Assignments {
     const prev = tabs.get(tabId);
     if (prev?.containerId === containerId && prev.activeSince !== null)
       return prev.activeSince;
+    if (prev && prev.containerId !== containerId)
+      this.d.clearQuarantine?.(tabId);
     const write = tabs.set(tabId, {
       containerId,
       topLevelSite: siteOfHttp(tab.url ?? tab.pendingUrl),

@@ -643,4 +643,83 @@ describe("CookieCapture: pre-assignment XHR, untracked provenance, rotation, and
     capture.noteMainFrameCommitted(TAB, `${HOST}/home`, 80_460);
     expect(capture.isQuarantined(TAB)).toBe(false);
   });
+
+  it("quarantine survives worker eviction so delayed pre-reload responses stay rejected", async () => {
+    const store = new Map<string, unknown>();
+    const session = {
+      get: async (keys: string | string[]) =>
+        Object.fromEntries(
+          (Array.isArray(keys) ? keys : [keys])
+            .filter((k) => store.has(k))
+            .map((k) => [k, store.get(k)]),
+        ),
+      set: async (items: Record<string, unknown>) =>
+        void Object.entries(items).forEach(([k, v]) =>
+          store.set(k, structuredClone(v)),
+        ),
+      remove: async (keys: string | string[]) =>
+        void (Array.isArray(keys) ? keys : [keys]).forEach((k) =>
+          store.delete(k),
+        ),
+    };
+    const jar = new CookieJar();
+    const rec = {
+      containerId: CID,
+      activeSince: 1_000,
+      topLevelSite: "https://example.com",
+    };
+    const makeCapture = (clock: number) =>
+      new CookieCapture({
+        b: {
+          tabs: {
+            update: async () => {},
+            sendMessage: async () => {},
+          },
+        },
+        ready: async () => {},
+        tabs: {
+          get: (tabId: number) => (tabId === TAB ? rec : undefined),
+          tabsOf: () => [TAB],
+        },
+        containers: { jar: () => jar, touchJar: () => {} },
+        log: () => {},
+        prepareNavigation: async () => {},
+        rules: { invalidate: async () => {}, sync: async () => {} },
+        detector: new StaleNavigationDetector({
+          containerOf: (tabId) => (tabId === TAB ? CID : undefined),
+          now: () => clock,
+        }),
+        session: session as never,
+        now: () => clock,
+      } as never);
+
+    const worker1 = makeCapture(1_000);
+    jar.setFromHeader("who=alice; Path=/", { url: `${HOST}/`, now: 1_000 });
+    worker1.quarantine(TAB, CID);
+    await flush();
+
+    // Simulate worker eviction: fresh CookieCapture instance started after activeSince
+    const worker2 = makeCapture(5_000);
+    await worker2.load();
+    expect(worker2.isQuarantined(TAB)).toBe(true);
+
+    worker2.noteResponse({
+      requestId: "delayed-from-w1",
+      url: `${HOST}/api/refresh`,
+      method: "POST",
+      tabId: TAB,
+      type: "xmlhttprequest",
+      frameId: 0,
+      timeStamp: 5_100,
+      statusCode: 200,
+      responseHeaders: [{ name: "Set-Cookie", value: "who=real; Path=/" }],
+    });
+    await flush();
+    expect(
+      jar
+        .all()
+        .filter((c) => c.name === "who")
+        .map((c) => c.value),
+    ).toEqual(["alice"]);
+  });
 });
