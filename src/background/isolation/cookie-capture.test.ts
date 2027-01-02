@@ -722,4 +722,126 @@ describe("CookieCapture: pre-assignment XHR, untracked provenance, rotation, and
         .map((c) => c.value),
     ).toEqual(["alice"]);
   });
+
+  it("early events waking an evicted worker are queued until load() completes (blocks poison and lifts on valid reload)", async () => {
+    const store = new Map<string, unknown>();
+    const session = {
+      get: async (keys: string | string[]) =>
+        Object.fromEntries(
+          (Array.isArray(keys) ? keys : [keys])
+            .filter((k) => store.has(k))
+            .map((k) => [k, store.get(k)]),
+        ),
+      set: async (items: Record<string, unknown>) =>
+        void Object.entries(items).forEach(([k, v]) =>
+          store.set(k, structuredClone(v)),
+        ),
+      remove: async (keys: string | string[]) =>
+        void (Array.isArray(keys) ? keys : [keys]).forEach((k) =>
+          store.delete(k),
+        ),
+    };
+    const jar = new CookieJar();
+    const rec = {
+      containerId: CID,
+      activeSince: 1_000,
+      topLevelSite: "https://example.com",
+    };
+    const makeCapture = (clock: number, readyPromise: Promise<void>) =>
+      new CookieCapture({
+        b: {
+          tabs: {
+            update: async () => {},
+            sendMessage: async () => {},
+          },
+        },
+        ready: () => readyPromise,
+        tabs: {
+          get: (tabId: number) => (tabId === TAB ? rec : undefined),
+          tabsOf: () => [TAB],
+        },
+        containers: { jar: () => jar, touchJar: () => {} },
+        log: () => {},
+        prepareNavigation: async () => {},
+        rules: { invalidate: async () => {}, sync: async () => {} },
+        detector: new StaleNavigationDetector({
+          containerOf: (tabId) => (tabId === TAB ? CID : undefined),
+          now: () => clock,
+        }),
+        session: session as never,
+        now: () => clock,
+      } as never);
+
+    // Worker 1 quarantined TAB and started its recovery reload at 1_200
+    const worker1 = makeCapture(1_000, Promise.resolve());
+    jar.setFromHeader("who=alice; Path=/", { url: `${HOST}/`, now: 1_000 });
+    worker1.quarantine(TAB, CID);
+    worker1.markQuarantineReload(TAB, 1_200);
+    await flush();
+
+    // Case A: delayed poison response wakes worker 2 BEFORE load() and BEFORE ready resolves
+    let resolveReadyA!: () => void;
+    const readyA = new Promise<void>((r) => {
+      resolveReadyA = r;
+    });
+    const worker2 = makeCapture(5_000, readyA);
+    worker2.noteResponse({
+      requestId: "wake-poison",
+      url: `${HOST}/api/refresh`,
+      method: "POST",
+      tabId: TAB,
+      type: "xmlhttprequest",
+      frameId: 0,
+      timeStamp: 5_100,
+      statusCode: 200,
+      responseHeaders: [{ name: "Set-Cookie", value: "who=real; Path=/" }],
+    });
+    await worker2.load();
+    resolveReadyA();
+    await flush();
+    expect(worker2.isQuarantined(TAB)).toBe(true);
+    expect(
+      jar
+        .all()
+        .filter((c) => c.name === "who")
+        .map((c) => c.value),
+    ).toEqual(["alice"]);
+
+    // Case B: valid reload (send -> response -> commit) wakes worker 3 BEFORE load()
+    let resolveReadyB!: () => void;
+    const readyB = new Promise<void>((r) => {
+      resolveReadyB = r;
+    });
+    const worker3 = makeCapture(6_000, readyB);
+    const wakeReload: WebRequestDetails = {
+      requestId: "wake-reload",
+      url: `${HOST}/home`,
+      method: "GET",
+      tabId: TAB,
+      type: "main_frame",
+      frameId: 0,
+      timeStamp: 6_100,
+    };
+    worker3.noteSend({
+      ...wakeReload,
+      requestHeaders: [{ name: "Cookie", value: "who=alice" }],
+    });
+    worker3.noteResponse({
+      ...wakeReload,
+      timeStamp: 6_200,
+      statusCode: 200,
+      responseHeaders: [{ name: "Set-Cookie", value: "csrf=1; Path=/" }],
+    });
+    worker3.noteMainFrameCommitted(TAB, `${HOST}/home`, 6_300);
+    await worker3.load();
+    resolveReadyB();
+    await flush();
+    expect(worker3.isQuarantined(TAB)).toBe(false);
+    expect(
+      jar
+        .all()
+        .filter((c) => c.name === "csrf")
+        .map((c) => c.value),
+    ).toEqual(["1"]);
+  });
 });

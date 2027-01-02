@@ -139,53 +139,63 @@ export class CookieCapture {
 
   private readonly now: () => number;
   private readonly workerStartedAt: number;
+  private loaded: boolean;
+  private earlyEvents: Array<() => void> = [];
 
   constructor(private readonly d: CookieCaptureDeps) {
     this.now = d.now ?? Date.now;
     this.workerStartedAt = this.now();
+    this.loaded = !d.session;
   }
 
   // ---------------------------------------------------------------- quarantine
 
-  /** Restores active quarantines after a service-worker eviction so delayed pre-reload responses stay blocked. */
+  /** Restores active quarantines after a service-worker eviction, then replays events that woke the worker. */
   async load(): Promise<void> {
-    if (!this.d.session) return;
-    const stored = (await this.d.session.get(QUARANTINE_SESSION_KEY))[
-      QUARANTINE_SESSION_KEY
-    ];
-    if (!stored || typeof stored !== "object") return;
-    let pruned = false;
-    for (const [rawId, value] of Object.entries(
-      stored as Record<string, unknown>,
-    )) {
-      const tabId = Number(rawId);
-      if (!Number.isInteger(tabId) || !value || typeof value !== "object") {
-        pruned = true;
-        continue;
+    try {
+      if (!this.d.session) return;
+      const stored = (await this.d.session.get(QUARANTINE_SESSION_KEY))[
+        QUARANTINE_SESSION_KEY
+      ];
+      if (!stored || typeof stored !== "object") return;
+      let pruned = false;
+      for (const [rawId, value] of Object.entries(
+        stored as Record<string, unknown>,
+      )) {
+        const tabId = Number(rawId);
+        if (!Number.isInteger(tabId) || !value || typeof value !== "object") {
+          pruned = true;
+          continue;
+        }
+        const q = value as Partial<QuarantineState>;
+        const rec = this.d.tabs.get(tabId);
+        if (
+          !rec ||
+          typeof q.containerId !== "string" ||
+          rec.containerId !== q.containerId
+        ) {
+          pruned = true;
+          continue;
+        }
+        // Request IDs from a previous worker have no SendRecord in memory: reset allowedRequestId so only a fresh
+        // validated main-frame navigation can lift quarantine.
+        this.quarantined.set(tabId, {
+          containerId: q.containerId,
+          reloadStartedAt:
+            typeof q.reloadStartedAt === "number" ? q.reloadStartedAt : null,
+          allowedRequestId: null,
+          allowedUrl: null,
+          responseReceived: false,
+          committedUrl: null,
+        });
       }
-      const q = value as Partial<QuarantineState>;
-      const rec = this.d.tabs.get(tabId);
-      if (
-        !rec ||
-        typeof q.containerId !== "string" ||
-        rec.containerId !== q.containerId
-      ) {
-        pruned = true;
-        continue;
-      }
-      // Request IDs from a previous worker have no SendRecord in memory: reset allowedRequestId so only a fresh
-      // validated main-frame navigation can lift quarantine.
-      this.quarantined.set(tabId, {
-        containerId: q.containerId,
-        reloadStartedAt:
-          typeof q.reloadStartedAt === "number" ? q.reloadStartedAt : null,
-        allowedRequestId: null,
-        allowedUrl: null,
-        responseReceived: false,
-        committedUrl: null,
-      });
+      if (pruned) this.persistQuarantine();
+    } finally {
+      this.loaded = true;
+      const queued = this.earlyEvents;
+      this.earlyEvents = [];
+      for (const fn of queued) fn();
     }
-    if (pruned) this.persistQuarantine();
   }
 
   private persistQuarantine(): void {
@@ -239,6 +249,10 @@ export class CookieCapture {
   }
 
   noteMainFrameError(tabId: number, requestId: string): void {
+    if (!this.loaded) {
+      this.earlyEvents.push(() => this.noteMainFrameError(tabId, requestId));
+      return;
+    }
     const q = this.quarantined.get(tabId);
     if (!q || q.allowedRequestId !== requestId) return;
     q.allowedRequestId = null;
@@ -249,6 +263,12 @@ export class CookieCapture {
   }
 
   noteMainFrameCommitted(tabId: number, url: string, timeStamp: number): void {
+    if (!this.loaded) {
+      this.earlyEvents.push(() =>
+        this.noteMainFrameCommitted(tabId, url, timeStamp),
+      );
+      return;
+    }
     const q = this.quarantined.get(tabId);
     if (
       q !== undefined &&
@@ -287,6 +307,10 @@ export class CookieCapture {
   /** `webRequest.onSendHeaders` (all URLs). */
   noteSend(details: WebRequestDetails): void {
     if (details.tabId < 0) return;
+    if (!this.loaded) {
+      this.earlyEvents.push(() => this.noteSend(details));
+      return;
+    }
     const cookie = cookieHeaderOf(details.requestHeaders);
     const prevSend = this.sends.get(details.requestId);
     const q = this.quarantined.get(details.tabId);
@@ -366,6 +390,10 @@ export class CookieCapture {
 
   /** The request completed or failed: its send record goes. */
   forgetSend(requestId: string): void {
+    if (!this.loaded) {
+      this.earlyEvents.push(() => this.forgetSend(requestId));
+      return;
+    }
     this.sends.delete(requestId);
   }
 
@@ -381,6 +409,10 @@ export class CookieCapture {
   /** onHeadersReceived and onBeforeRedirect: harvest Set-Cookie of container tabs into their jar. */
   noteResponse(details: WebRequestDetails): void {
     if (details.tabId < 0) return;
+    if (!this.loaded) {
+      this.earlyEvents.push(() => this.noteResponse(details));
+      return;
+    }
     const key = `${details.requestId}|${details.url}|${details.statusCode ?? ""}`;
     const now = this.now();
     if (this.harvested.has(key)) return;
@@ -415,6 +447,10 @@ export class CookieCapture {
   }
 
   forgetTab(tabId: number): void {
+    if (!this.loaded) {
+      this.earlyEvents.push(() => this.forgetTab(tabId));
+      return;
+    }
     this.recentResponses.delete(tabId);
     if (this.quarantined.delete(tabId)) this.persistQuarantine();
   }
@@ -452,7 +488,14 @@ export class CookieCapture {
     if (!rec) return;
     this.recordResponse(details.tabId, details.url);
     if (headers.length === 0) return;
-    if (quarantinedResponse) {
+    const liveQ = this.quarantined.get(details.tabId);
+    const liveQuarantined =
+      liveQ !== undefined &&
+      !(
+        details.type === "main_frame" &&
+        liveQ.allowedRequestId === details.requestId
+      );
+    if (quarantinedResponse || liveQuarantined) {
       this.d.log(
         "warn",
         `ignored ${headers.length} Set-Cookie of a quarantined pre-reload request`,
