@@ -149,6 +149,8 @@ export class ServiceWorkerPolicy {
     const pending = this.inFlight.get(parsed.origin);
     if (pending) {
       await pending;
+      if (!this.lastRemoval.has(parsed.origin))
+        await this.removeOrigin(parsed.origin);
     } else {
       const last = this.lastRemoval.get(parsed.origin);
       if (last === undefined || this.now() - last >= this.prepareThrottleMs)
@@ -223,13 +225,14 @@ export class ServiceWorkerPolicy {
     this.lastRemoval.set(origin, this.now());
     const work = this.browsingData
       .remove({ origins: [origin] }, { serviceWorkers: true })
-      .catch((error) =>
+      .catch((error) => {
+        this.lastRemoval.delete(origin);
         this.log(
           "warn",
           `removing service workers of ${origin} failed`,
           String(error),
-        ),
-      )
+        );
+      })
       .finally(() => this.inFlight.delete(origin));
     this.inFlight.set(origin, work);
     return work;

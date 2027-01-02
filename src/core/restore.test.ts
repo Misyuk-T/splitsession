@@ -17,6 +17,7 @@ import {
   flattenRecentlyClosed,
   GATE_RULE_ID_BASE,
   gateKey,
+  gateOriginKey,
   gateUrlFilter,
   groupMarker,
   groupNameOf,
@@ -802,5 +803,158 @@ describe("parseRestoreState", () => {
     expect(state.records.map((r) => r.url)).toEqual([U("a")]);
     expect(state.windows).toEqual([{ sig: "s", at: 1 }]);
     expect(parseRestoreState(undefined)).toEqual({ records: [], windows: [] });
+  });
+});
+
+describe("gateOriginKey and staged matching (0.2.5)", () => {
+  it("extracts http(s) origins and rejects non-http(s)", () => {
+    expect(gateOriginKey("https://muse.ai/path?a=1#h")).toBe("https://muse.ai");
+    expect(gateOriginKey("http://a.localhost:3000/x")).toBe(
+      "http://a.localhost:3000",
+    );
+    expect(gateOriginKey("chrome://settings")).toBeNull();
+    expect(gateOriginKey("about:blank")).toBeNull();
+    expect(gateOriginKey(undefined)).toBeNull();
+  });
+
+  it("emits structured evidence: 'window' on plain window positions", () => {
+    const sig = windowSignature([U("a"), U("b")]);
+    const tabs: LiveTab[] = [
+      { id: 1, windowId: 9, index: 0, url: U("a"), groupId: -1 },
+      { id: 2, windowId: 9, index: 1, url: U("b"), groupId: 50 },
+    ];
+    const records = [
+      rec({
+        containerId: "work",
+        url: U("a"),
+        windowSig: sig,
+        pos: 0,
+        prev: true,
+      }),
+    ];
+    const c = ctx(tabs, records, {
+      windows: [{ sig, at: 1 }],
+      startup: true,
+      history: true,
+      groupTitles: new Map([[50, groupTitle("Work", "work")]]),
+    });
+    expect(matchRestoredTab(tabs[1]!, { ...c, stage: "strong" })).toMatchObject(
+      { kind: "plain", evidence: "window" },
+    );
+  });
+
+  it("shifted marked-group match finds same-origin prev record, and cross-origin requires history: true", () => {
+    const tabShifted: LiveTab = {
+      id: 10,
+      windowId: 1,
+      index: 0,
+      url: "https://mail.example.com/shifted",
+      groupId: 7,
+    };
+    const records = [
+      rec({
+        key: "p1",
+        containerId: "work",
+        url: "https://mail.example.com/inbox",
+        prev: true,
+        inGroup: true,
+      }),
+    ];
+    const c = ctx([tabShifted], records, {
+      groupTitles: new Map([[7, groupTitle("Work", "work")]]),
+      startup: true,
+      history: false,
+    });
+    expect(
+      matchRestoredTab(tabShifted, { ...c, stage: "shifted-group" }),
+    ).toMatchObject({
+      kind: "container",
+      containerId: "work",
+      evidence: "group",
+      record: "p1",
+    });
+
+    const tabCrossOrigin: LiveTab = {
+      id: 11,
+      windowId: 1,
+      index: 0,
+      url: "https://other.example.org/login",
+      groupId: 7,
+    };
+    // During 5-minute grace (history: false), cross-origin marker alone does NOT match
+    expect(
+      matchRestoredTab(tabCrossOrigin, { ...c, stage: "shifted-group" }).kind,
+    ).toBe("plain");
+    // During initial startup pass (history: true), cross-origin marker matches
+    expect(
+      matchRestoredTab(tabCrossOrigin, {
+        ...c,
+        history: true,
+        stage: "shifted-group",
+      }),
+    ).toMatchObject({
+      kind: "container",
+      containerId: "work",
+      evidence: "group",
+      record: "",
+    });
+  });
+
+  it("mixed splitViewId conflicting sibling is skipped by shifted-group stage", () => {
+    const tab: LiveTab = {
+      id: 12,
+      windowId: 1,
+      index: 0,
+      url: "https://mail.example.com/shifted",
+      groupId: 7,
+      splitViewId: 99,
+    };
+    const c = ctx(
+      [tab],
+      [
+        rec({
+          key: "p1",
+          containerId: "work",
+          url: "https://mail.example.com/inbox",
+          prev: true,
+        }),
+      ],
+      {
+        groupTitles: new Map([[7, groupTitle("Work", "work")]]),
+        startup: true,
+        history: true,
+        blockedSplitViews: new Map([[99, "plain"]]),
+      },
+    );
+    expect(matchRestoredTab(tab, { ...c, stage: "shifted-group" }).kind).toBe(
+      "plain",
+    );
+  });
+
+  it("ambiguous stage never re-runs strong/exact/shifted-group evidence", () => {
+    const t: LiveTab = {
+      id: 1,
+      windowId: 1,
+      index: 0,
+      url: U("a"),
+      groupId: 7,
+    };
+    const records = [
+      rec({
+        key: "p1",
+        containerId: "work",
+        url: U("a"),
+        prev: true,
+      }),
+    ];
+    const c = ctx([t], records, {
+      groupTitles: new Map([[7, groupTitle("Work", "work")]]),
+      startup: true,
+      history: true,
+    });
+    expect(matchRestoredTab(t, { ...c, stage: "ambiguous" })).toEqual({
+      kind: "ambiguous",
+      candidates: ["work"],
+    });
   });
 });

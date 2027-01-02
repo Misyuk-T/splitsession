@@ -170,10 +170,25 @@ export class Facet {
         this.tabs.entries().map(([tabId, rec]) => [tabId, rec.containerId]),
       hasContainer: (id) => this.containers.get(id) !== undefined,
       isContainerTab: (tabId) => this.tabs.has(tabId),
-      assign: async (tabId, containerId) =>
-        void (await this.assign(tabId, containerId)),
+      assign: (tabId, containerId) => this.assign(tabId, containerId),
       invalidate: () => this.rules.invalidate(RESTORE_KEY),
       prepareNavigation: (url) => this.prepareNavigation(url),
+      quarantine: (tabId, containerId) =>
+        this.capture.quarantine(tabId, containerId),
+      markQuarantineReload: (tabId, at) =>
+        this.capture.markQuarantineReload(tabId, at),
+      clearQuarantine: (tabId) => this.capture.clearQuarantine(tabId),
+      isQuarantineAwaitingReload: (tabId) =>
+        this.capture.isQuarantineAwaitingReload(tabId),
+      watchRestoreReload: (tabId, reloadStartedAt, containerId) => {
+        for (const r of this.detector.noteAssignment(
+          tabId,
+          reloadStartedAt,
+          (send) => !this.capture.headerFromJar(containerId, send.cookie),
+          0,
+        ))
+          this.capture.renavigate(r);
+      },
       heldPage: b.runtime.getURL("/held.html" as never),
       heldChanged: (tabIds) =>
         this.events.emit({ type: "restore-held", tabIds }),
@@ -231,6 +246,7 @@ export class Facet {
       restore: this.restore,
       swPolicy: this.swPolicy,
       events: this.events,
+      clearQuarantine: (tabId) => this.capture.clearQuarantine(tabId),
     });
     this.capture = new CookieCapture({
       ...core,

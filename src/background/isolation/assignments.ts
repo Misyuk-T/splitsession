@@ -16,6 +16,7 @@ export interface AssignmentsDeps extends EngineCore {
   restore: TabRestore;
   swPolicy: ServiceWorkerPolicy;
   events: FacetEvents;
+  clearQuarantine?(tabId: number): void;
 }
 
 /**
@@ -113,6 +114,7 @@ export class Assignments {
     const ok = await rules.invalidate(...keys);
     if (!ok || !rules.isInstalled(containerId)) {
       await tabs.delete(tabId);
+      this.d.clearQuarantine?.(tabId);
       await rules.invalidate(...keys);
       throw new ContainerError(
         "could not install the container rules (declarativeNetRequest limit?)",
@@ -131,7 +133,10 @@ export class Assignments {
 
   async unassign(tabId: number, { removed = false } = {}): Promise<void> {
     const rec = this.d.tabs.get(tabId);
-    if (!rec) return;
+    if (!rec) {
+      this.d.clearQuarantine?.(tabId);
+      return;
+    }
     await this.d.tabs.delete(tabId);
     if (!(await this.d.rules.invalidate(rec.containerId))) {
       if (removed) {
@@ -147,6 +152,7 @@ export class Assignments {
         );
       }
     }
+    this.d.clearQuarantine?.(tabId);
     this.d.log("info", `tab ${tabId} left ${rec.containerId}`);
     this.d.events.emit({
       type: "tab-unassigned",

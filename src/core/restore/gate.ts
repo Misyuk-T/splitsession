@@ -8,6 +8,17 @@ export function gateKey(url: string | undefined): string | null {
   return hash === -1 ? url : url.slice(0, hash);
 }
 
+/** The http(s) origin (`scheme://host[:port]`) of a URL; null for anything else. */
+export function gateOriginKey(url: string | undefined): string | null {
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * `urlFilter` matching exactly `key` (`|…|`). `*`, `^` and `|` have a meaning in a filter and cannot be escaped: such
  * a URL is matched by its prefix up to the first of them (a little wider). Null for URLs a filter cannot hold (non-ASCII,

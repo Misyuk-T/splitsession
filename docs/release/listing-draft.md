@@ -359,3 +359,15 @@ Source code (unminified, MIT): https://github.com/Misyuk-T/splitsession  — bri
 7. **Children**: not directed at children.
 8. **Changes**: dated versions in the repository's history; material changes announced in the release notes.
 9. **Effective date**.
+
+---
+
+## 4. Release notes
+
+### 0.2.5 (2027-01-02)
+
+Hardens session restore when several windows of the same site reopen after a browser restart. Restored container tabs inside
+marked tab groups are matched reliably even if their URL shifted or redirected, plain windows are no longer falsely held
+behind marked groups, and pre-reload network responses and document.cookie writes from an active regular-profile tab are
+quarantined until the container reload commits so they cannot overwrite the container's login. Active and pinned tabs may
+still send one initial request before Chrome applies extension rules on restart, as documented in docs/limits.md.

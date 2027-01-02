@@ -2232,3 +2232,39 @@ were left out of this change.
   link in two containers carries each container's cookie on its first request; placement; a site with an "always" rule stays
   in the chosen container; failures open nothing), `popup-sort.spec.ts` (three modes, survives reopening, follows activating a
   container tab). Chrome's native menu is not covered (Playwright cannot open it).
+
+## Session restore reliability and pre-reload quarantine (2027-01-02, 0.2.5)
+
+A user running three accounts side by side on Chromebook reported that after a restart, restored container tabs sometimes
+opened in the regular profile before their container was applied, leaving all three windows on the same account until signing
+in again inside each container.
+
+- **Exact-URL dynamic DNR gate stays unchanged.** An origin-level dynamic gate was considered and deferred to 0.2.6 to avoid
+  startup opener ordering races, upgrade races against 0.2.4 priority-1 blocks, rule budget exhaustion on many origins, and
+  cold-start blocked flashes on unrelated plain tabs sharing an origin.
+- **Jar poisoning closed across all request types.** `webRequest.onSendHeaders`, `onCompleted`, and `onErrorOccurred` now cover
+  `ALL_URLS` so XHR, fetch, and subresources carry real `sentAt` and `Cookie` headers. Responses without a `send` record are
+  rejected when `activeSince >= workerStartedAt`, closing late pre-assignment responses without a fragile timeout while
+  preserving steady-state tabs across worker eviction. `recentJarValues` keeps recently replaced or deleted values for 2 s so
+  cookie rotations during the 1 s assignment lag window are not dropped.
+- **Post-assignment document quarantine.** Restored tabs that may have a live regular-profile document enter quarantine before
+  `assign`. Every pre-quarantine in-flight request, every subresource, every untrusted redirect hop, and every
+  `document.cookie` write (including `facet/cookie-write` messages queued before `ready`) is blocked from writing to the
+  container jar. Quarantine lifts only after a validated `main_frame` reload receives a non-redirect response and a matching
+  `onCommitted`. A newer validated reload may replace `allowedRequestId` (resetting response state) so a 204 or download
+  cannot strand quarantine.
+- **Staged matching and group resilience.** `TabRestore.load` and `matchPreviousSession` hold marked-group tabs even when their
+  URL shifted or redirected, and `waitForStableTabs` observes group titles (capped at 1 s for empty titles). Matching runs in
+  four stages (`strong`, `exact`, `shifted-group`, `ambiguous`) and claims records only after `assign` succeeds. `window`
+  plain positions carry `evidence` and ungroup misleading marked groups so `GroupGuard` does not overturn them.
+  `isWaiting` checks `held` only (never stale `blocked`), `blocked` clears on http(s) commit, and `isPending` pauses
+  `GroupGuard` until matching completes.
+- **Batched clean recovery.** Assigned tabs re-read live tab state, prepare origins in parallel, wait one shared 100 ms lag
+  window, pass `lookbackMs = 0` to `StaleNavigationDetector.noteAssignment` so queued pre-reload sends are never replayed,
+  record `reloadedAt` so queued failures do not double-reload, reload with `bypassCache`, and arm one bounded 1.5 s watchdog
+  retry. Note on `after-update.ts`, if `startupPass` restores at least one tab, `restoreTabsAfterUpdate` exits early and does
+  not separately recover ungrouped shifted-URL tabs after an extension update.
+- **Tests.** Unit tests cover pre-assignment XHR rejection, `workerStartedAt`, `recentJarValues` rotation, quarantine across
+  `Set-Cookie`, `document.cookie`, queued messages, redirects, and 204 replacement, `lookbackMs = 0`, 4-stage matching,
+  `splitViewId` conflict skipping, `window` plain ungrouping, and watchdog retry. E2E tests in `e2e/restore.spec.ts` cover
+  three active windows on the same origin with a shifted URL and an active tab firing a pre-reload `/set` XHR.

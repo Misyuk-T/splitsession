@@ -234,6 +234,40 @@ describe("StaleNavigationDetector", () => {
     expect(d2.noteAssignment(2, T0, () => false)).toEqual([]);
   });
 
+  it("noteAssignment with lookbackMs = 0 ignores pre-reload sends while catching post-reload foreign sends", () => {
+    const { d } = detector();
+    d.noteSend(
+      send({
+        tabId: 2,
+        requestId: "old-pre",
+        sentAt: T0 - 1,
+        url: "http://a.localhost/login",
+        cookie: "who=real",
+      }),
+    );
+    expect(d.noteAssignment(2, T0, (s) => s.cookie === "who=real", 0)).toEqual(
+      [],
+    );
+    expect(
+      d.noteSend(
+        send({
+          tabId: 2,
+          requestId: "lag-send",
+          sentAt: T0 + 10,
+          url: "http://a.localhost/home",
+          cookie: "who=real",
+        }),
+      ),
+    ).toEqual([
+      {
+        tabId: 2,
+        url: "http://a.localhost/home",
+        requestId: "lag-send",
+        reason: "pre-assignment",
+      },
+    ]);
+  });
+
   it("only re-navigates http(s) URLs and forgets old sends", () => {
     const { d, clock } = detector();
     d.noteSend(send({ url: "about:blank" }));

@@ -233,7 +233,8 @@ export class Extras {
       groupContainer: (groupId) => this.groups.containerOfGroup(groupId),
       groupsIdle: () => this.groups.idle(),
       containerOf: (tabId) => facet.getTabContainer(tabId),
-      isAssigning: (tabId) => facet.isAssigning(tabId),
+      isAssigning: (tabId) =>
+        facet.isAssigning(tabId) || facet.restore.isPending(tabId),
       isWaiting: (tabId) => facet.restore.isWaiting(tabId),
       ownTab: (tabId) => facet.ownTabState(tabId),
       containerName: (id) => facet.containers.get(id)?.name,

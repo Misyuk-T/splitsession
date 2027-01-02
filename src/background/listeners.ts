@@ -22,7 +22,7 @@ export function registerListeners(
   const wr = b.webRequest;
   // Initiators of main-frame navigations (#ctr=) and frame sites of container tabs (per-site beacon answers).
   on(wr.onBeforeRequest, (d) => events.handleBeforeRequest(d), FRAMES);
-  on(wr.onSendHeaders, (d) => events.handleSendHeaders(d), FRAMES, [
+  on(wr.onSendHeaders, (d) => events.handleSendHeaders(d), ALL_URLS, [
     "requestHeaders",
     "extraHeaders",
   ]);
@@ -35,8 +35,8 @@ export function registerListeners(
     "responseHeaders",
     "extraHeaders",
   ]);
-  on(wr.onCompleted, (d) => events.handleRequestDone(d), FRAMES);
-  on(wr.onErrorOccurred, (d) => events.handleRequestDone(d), FRAMES);
+  on(wr.onCompleted, (d) => events.handleRequestDone(d), ALL_URLS);
+  on(wr.onErrorOccurred, (d) => events.handleRequestDone(d), ALL_URLS);
 
   on(b.tabs.onCreated, (tab) => events.handleTabCreated(tab));
   on(b.tabs.onRemoved, (tabId, info) => events.handleTabRemoved(tabId, info));

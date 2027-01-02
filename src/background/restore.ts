@@ -3,6 +3,8 @@ import {
   type CompiledRules,
   type ContainerId,
   Debounced,
+  decodeGroupMarker,
+  type Evidence,
   flattenRecentlyClosed,
   gateKey,
   heldPageTarget,
@@ -14,6 +16,7 @@ import {
   oneClickPlan,
   parseRestoreState,
   RESTORE_STATE_KEY,
+  type RestoreRecord,
   type RestoreState,
   type RuleIdAllocator,
   sleep,
@@ -58,11 +61,28 @@ const SNAPSHOT_MAX_WAIT_MS = 500;
 /** A restored entry counts as "just restored" for tabs that appeared up to this long before the change was seen. */
 const CONSUMED_WINDOW_MS = 10_000;
 const RELOAD_GUARD_MS = 10_000;
+/** Wait briefly after `updateSessionRules` resolves so Chrome applies container rules before the recovery reload. */
+const RESTORE_RULES_LAG_MS = 100;
+/** If a quarantined tab still has no validated main-frame reload after this long, retry once. */
+const QUARANTINE_WATCHDOG_MS = 1_500;
 
 interface Pending {
   since: number;
   timer: ReturnType<typeof setTimeout> | null;
 }
+
+interface AssignedRecovery {
+  tabId: number;
+  containerId: ContainerId;
+  activeAt: number;
+  redirectUrl?: string;
+  wasBlocked: boolean;
+}
+
+const splitViewIdOf = (tab: TabLike): number | null =>
+  typeof tab.splitViewId === "number" && tab.splitViewId !== -1
+    ? tab.splitViewId
+    : null;
 
 /**
  * Brings container tabs back into their containers when Chrome brings the tabs back (docs/decisions.md, "Container
@@ -157,9 +177,10 @@ export class TabRestore {
    */
   async load(liveTabs: readonly TabLike[], enabled: boolean): Promise<boolean> {
     this.enabled = enabled;
-    const [loc, ses] = await Promise.all([
+    const [loc, ses, groups] = await Promise.all([
       this.deps.local.get(RESTORE_STATE_KEY),
       this.deps.session.get(RESTORE_SESSION_KEY),
+      this.deps.b.tabGroups.query({}).catch(() => []),
     ]);
     this.state = parseRestoreState(loc[RESTORE_STATE_KEY]);
     const saved = parseSession(ses[RESTORE_SESSION_KEY]);
@@ -203,9 +224,20 @@ export class TabRestore {
         .map((r) => gateKey(r.url))
         .filter((k): k is string => k !== null),
     );
+    const groupTitleById = new Map(groups.map((g) => [g.id, g.title ?? ""]));
     for (const t of live) {
       const key = gateKey(urlOf(t));
-      if (key && candidates.has(key))
+      const groupCandidate =
+        key !== null &&
+        t.groupId !== undefined &&
+        t.groupId >= 0 &&
+        (() => {
+          const title = groupTitleById.get(t.groupId);
+          if (!title) return true;
+          const marker = decodeGroupMarker(title);
+          return marker !== null && this.deps.hasContainer(marker);
+        })();
+      if ((key && candidates.has(key)) || groupCandidate)
         this.pending.set(t.id!, { since: now, timer: null });
       else this.cleared.add(t.id!);
     }
@@ -242,37 +274,243 @@ export class TabRestore {
   }
 
   private async matchPreviousSession(): Promise<void> {
-    if (this.pending.size > 0)
-      await waitForStableTabs(() => this.deps.b.tabs.query({}).catch(() => []));
+    if (this.pending.size > 0 || this.state.records.some((r) => r.prev))
+      await waitForStableTabs(
+        () => this.deps.b.tabs.query({}).catch(() => []),
+        () => this.deps.b.tabGroups.query({}).catch(() => []),
+      );
     await this.refreshSessions();
     const [tabs, groups] = await Promise.all([
       this.deps.b.tabs.query({}),
       this.deps.b.tabGroups.query({}).catch(() => []),
     ]);
     const live = tabs.filter((t) => t.id !== undefined);
-    // Tabs that appeared while we waited: the same treatment.
-    const candidates = new Set(this.state.records.map((r) => gateKey(r.url)));
+    const groupTitleById = new Map(groups.map((g) => [g.id, g.title ?? ""]));
+    // Tabs that appeared (or whose URL/group arrived) while we waited: promote any match out of `cleared`.
+    const candidates = new Set(
+      this.state.records
+        .map((r) => gateKey(r.url))
+        .filter((k): k is string => k !== null),
+    );
+    let promoted = false;
     for (const t of live) {
-      if (this.cleared.has(t.id!) || this.pending.has(t.id!)) continue;
-      if (candidates.has(gateKey(urlOf(t))))
-        this.pending.set(t.id!, { since: Date.now(), timer: null });
-      else this.clearSync(t.id!);
+      const id = t.id!;
+      if (this.deps.isContainerTab(id) || this.held.has(id)) continue;
+      const key = gateKey(urlOf(t));
+      const marker =
+        t.groupId !== undefined && t.groupId >= 0
+          ? decodeGroupMarker(groupTitleById.get(t.groupId))
+          : null;
+      const markedGroup =
+        key !== null && marker !== null && this.deps.hasContainer(marker);
+      const shouldPend = (key !== null && candidates.has(key)) || markedGroup;
+      if (shouldPend) {
+        if (!this.pending.has(id)) {
+          if (this.cleared.delete(id)) promoted = true;
+          this.pending.set(id, { since: Date.now(), timer: null });
+        }
+      } else if (!this.cleared.has(id) && !this.pending.has(id)) {
+        this.clearSync(id);
+      }
     }
+    if (promoted) await this.deps.invalidate();
+
     const ctx = { ...this.context(live, groups, true, 0), history: true };
     const claimed = new Set<string>();
-    const order = live
+    const blockedSplitViews = new Map<number, ContainerId | "plain">();
+    const assignedBatch: AssignedRecovery[] = [];
+    let remaining = live
       .filter((t) => this.pending.has(t.id!))
       .sort((a, b) => a.windowId - b.windowId || a.index - b.index);
     let restored = 0;
-    for (const tab of order) {
+
+    const assignRestored = async (
+      tab: TabLike,
+      containerId: ContainerId,
+      recordKey: string,
+      evidence: Evidence,
+      redirectUrl?: string,
+    ): Promise<boolean> => {
+      const tabId = tab.id!;
+      const url = this.addressOf(tab);
+      const wasBlocked = await this.isGateBlocked(tabId);
+      this.deps.quarantine?.(tabId, containerId);
+      let activeAt: number;
+      try {
+        activeAt = await this.deps.assign(tabId, containerId);
+      } catch (error) {
+        this.deps.clearQuarantine?.(tabId);
+        this.deps.log(
+          "error",
+          `tab ${tabId} could not be restored into ${containerId}`,
+          String(error),
+        );
+        await this.clear(tabId);
+        return false;
+      }
+      if (recordKey) {
+        claimed.add(recordKey);
+        this.state.records = this.state.records.filter(
+          (r) => r.key !== recordKey || !(isClosed(r) || r.prev),
+        );
+      }
+      const sv = splitViewIdOf(tab);
+      if (sv !== null) blockedSplitViews.set(sv, containerId);
+      this.deps.log(
+        "info",
+        `tab ${tabId} restored into ${containerId} (${evidence})`,
+        url,
+      );
+      assignedBatch.push({
+        tabId,
+        containerId,
+        activeAt,
+        redirectUrl,
+        wasBlocked,
+      });
+      return true;
+    };
+
+    // Stage 1: strong evidence (`tab-id`, `window`) against the immutable original snapshot.
+    const afterStage1: TabLike[] = [];
+    for (const tab of remaining) {
+      const result = matchRestoredTab(toLive(tab), { ...ctx, stage: "strong" });
+      if (result.kind === "container") {
+        this.pending.delete(tab.id!);
+        if (
+          await assignRestored(
+            tab,
+            result.containerId,
+            result.record,
+            result.evidence,
+          )
+        )
+          restored++;
+      } else if (result.kind === "plain" && result.evidence === "window") {
+        this.pending.delete(tab.id!);
+        const sv = splitViewIdOf(tab);
+        if (sv !== null) blockedSplitViews.set(sv, "plain");
+        // Keep the window decision from being overturned by GroupGuard's startup sweep.
+        if (
+          sv === null &&
+          tab.groupId !== undefined &&
+          tab.groupId >= 0 &&
+          decodeGroupMarker(groupTitleById.get(tab.groupId)) !== null
+        ) {
+          await this.deps.b.tabs.ungroup?.(tab.id!).catch(() => {});
+        }
+        await this.clear(tab.id!);
+        await this.reloadIfBlocked(tab.id!);
+      } else {
+        afterStage1.push(tab);
+      }
+    }
+    remaining = afterStage1;
+
+    // Stage 2: exact URL evidence (`session`, exact `group`) against unclaimed records.
+    const afterStage2: TabLike[] = [];
+    for (const tab of remaining) {
       const result = matchRestoredTab(toLive(tab), {
         ...ctx,
+        stage: "exact",
         records: ctx.records.filter((r) => !claimed.has(r.key)),
       });
-      if (result.kind === "container") claimed.add(result.record);
-      this.pending.delete(tab.id!);
-      if (await this.apply(tab, result)) restored++;
+      if (result.kind === "container") {
+        this.pending.delete(tab.id!);
+        if (
+          await assignRestored(
+            tab,
+            result.containerId,
+            result.record,
+            result.evidence,
+          )
+        )
+          restored++;
+      } else {
+        afterStage2.push(tab);
+      }
     }
+    remaining = afterStage2;
+
+    // Immutable snapshot before Stage 3 so redirect recovery never depends on Stage 3 traversal order.
+    const remainingPrevByContainer = new Map<ContainerId, RestoreRecord[]>();
+    for (const r of ctx.records) {
+      if (
+        claimed.has(r.key) ||
+        !r.prev ||
+        !this.deps.hasContainer(r.containerId)
+      )
+        continue;
+      const list = remainingPrevByContainer.get(r.containerId);
+      if (list) list.push(r);
+      else remainingPrevByContainer.set(r.containerId, [r]);
+    }
+    const stage3CountByContainer = new Map<ContainerId, number>();
+    for (const tab of remaining) {
+      if (tab.groupId === undefined || tab.groupId < 0) continue;
+      const marker = decodeGroupMarker(groupTitleById.get(tab.groupId));
+      if (marker === null || !this.deps.hasContainer(marker)) continue;
+      const sv = splitViewIdOf(tab);
+      if (
+        sv !== null &&
+        blockedSplitViews.has(sv) &&
+        blockedSplitViews.get(sv) !== marker
+      )
+        continue;
+      stage3CountByContainer.set(
+        marker,
+        (stage3CountByContainer.get(marker) ?? 0) + 1,
+      );
+    }
+
+    // Stage 3: shifted marked-group matches against unclaimed records and split-view constraints.
+    const afterStage3: TabLike[] = [];
+    for (const tab of remaining) {
+      const result = matchRestoredTab(toLive(tab), {
+        ...ctx,
+        stage: "shifted-group",
+        records: ctx.records.filter((r) => !claimed.has(r.key)),
+        blockedSplitViews,
+      });
+      if (result.kind === "container") {
+        const containerPrevs =
+          remainingPrevByContainer.get(result.containerId) ?? [];
+        const unique =
+          containerPrevs.length === 1 &&
+          stage3CountByContainer.get(result.containerId) === 1;
+        const redirectUrl = unique ? containerPrevs[0]!.url : undefined;
+        const recordKey =
+          result.record || (unique ? containerPrevs[0]!.key : "");
+        this.pending.delete(tab.id!);
+        if (
+          await assignRestored(
+            tab,
+            result.containerId,
+            recordKey,
+            result.evidence,
+            redirectUrl,
+          )
+        )
+          restored++;
+      } else {
+        afterStage3.push(tab);
+      }
+    }
+    remaining = afterStage3;
+
+    // Stage 4: startup exact-URL ambiguity fallback against unclaimed records only.
+    for (const tab of remaining) {
+      const result = matchRestoredTab(toLive(tab), {
+        ...ctx,
+        stage: "ambiguous",
+        records: ctx.records.filter((r) => !claimed.has(r.key)),
+      });
+      this.pending.delete(tab.id!);
+      await this.apply(tab, result);
+    }
+
+    await this.reloadAssignedBatch(assignedBatch);
+
     // What the previous session had open and nothing claimed: closed with that session (History can reopen it).
     this.state.records = this.state.records.filter((r) => !claimed.has(r.key));
     for (const r of this.state.records) {
@@ -335,9 +573,14 @@ export class TabRestore {
     return this.held.has(tabId);
   }
 
-  /** The tab is still being decided (matched against what Chrome brought back) or waits for the user. */
+  /** The tab is held on SplitSession's waiting page (safe for GroupGuard in-place assignment). */
   isWaiting(tabId: number): boolean {
-    return this.pending.has(tabId) || this.held.has(tabId);
+    return this.held.has(tabId);
+  }
+
+  /** The tab is still being decided by TabRestore: GroupGuard waits until matching finishes. */
+  isPending(tabId: number): boolean {
+    return this.pending.has(tabId);
   }
 
   heldCount(): number {
@@ -436,6 +679,7 @@ export class TabRestore {
   ): void {
     if (!this.enabled) return;
     const key = gateKey(url);
+    if (key !== null) this.blocked.delete(tabId);
     if (containerId !== undefined && key) {
       const rec = this.state.records.find(
         (r) => r.tabId === tabId && !isClosed(r),
@@ -632,16 +876,128 @@ export class TabRestore {
     this.notifyWaiting();
   }
 
+  /** True when the gate currently blocks `tabId` (checking both recorded errors and the live main frame). */
+  private async isGateBlocked(tabId: number): Promise<boolean> {
+    if (this.blocked.has(tabId)) return true;
+    const frame = await this.deps.b.webNavigation
+      .getFrame({ tabId, frameId: 0 })
+      .catch(() => null);
+    return frame?.errorOccurred === true;
+  }
+
+  private async reloadAssignedBatch(batch: AssignedRecovery[]): Promise<void> {
+    if (batch.length === 0) return;
+    interface PlannedReload {
+      tabId: number;
+      containerId: ContainerId;
+      activeAt: number;
+      action: "update" | "reload";
+      targetUrl: string;
+    }
+    const toReload: PlannedReload[] = [];
+    for (const item of batch) {
+      const current = await this.deps.b.tabs.get(item.tabId).catch(() => null);
+      if (!current || current.status === "unloaded" || current.discarded) {
+        this.deps.clearQuarantine?.(item.tabId);
+        continue;
+      }
+      const currentUrl = this.addressOf(current);
+      const onHeldPage =
+        heldPageTarget(urlOf(current), this.deps.heldPage) !== null;
+      if (onHeldPage) {
+        toReload.push({
+          tabId: item.tabId,
+          containerId: item.containerId,
+          activeAt: item.activeAt,
+          action: "update",
+          targetUrl: currentUrl,
+        });
+      } else if (
+        !item.wasBlocked &&
+        item.redirectUrl &&
+        gateKey(item.redirectUrl) !== gateKey(currentUrl)
+      ) {
+        toReload.push({
+          tabId: item.tabId,
+          containerId: item.containerId,
+          activeAt: item.activeAt,
+          action: "update",
+          targetUrl: item.redirectUrl,
+        });
+      } else {
+        toReload.push({
+          tabId: item.tabId,
+          containerId: item.containerId,
+          activeAt: item.activeAt,
+          action: "reload",
+          targetUrl: currentUrl,
+        });
+      }
+    }
+    if (toReload.length === 0) return;
+    const byOrigin = new Map<string, string>();
+    for (const item of toReload) {
+      try {
+        const origin = new URL(item.targetUrl).origin;
+        if (!byOrigin.has(origin)) byOrigin.set(origin, item.targetUrl);
+      } catch {
+        // non-URL target
+      }
+    }
+    await Promise.all(
+      [...byOrigin.values()].map((u) => this.deps.prepareNavigation(u)),
+    );
+    const latestActiveAt = Math.max(...toReload.map((x) => x.activeAt));
+    const lag = Math.max(0, latestActiveAt + RESTORE_RULES_LAG_MS - Date.now());
+    if (lag > 0) await sleep(lag);
+    for (const item of toReload) {
+      this.executeRecoveryNavigation(item);
+    }
+  }
+
+  private executeRecoveryNavigation(item: {
+    tabId: number;
+    containerId: ContainerId;
+    action: "update" | "reload";
+    targetUrl: string;
+  }): void {
+    const reloadAt = Date.now();
+    this.blocked.delete(item.tabId);
+    this.reloadedAt.set(item.tabId, reloadAt);
+    this.deps.markQuarantineReload?.(item.tabId, reloadAt);
+    this.deps.watchRestoreReload?.(item.tabId, reloadAt, item.containerId);
+    const run = () =>
+      (item.action === "update"
+        ? this.deps.b.tabs.update(item.tabId, { url: item.targetUrl })
+        : this.deps.b.tabs.reload(item.tabId, { bypassCache: true })
+      ).catch(() => {});
+    void run();
+    if (this.deps.isQuarantineAwaitingReload) {
+      const timer = setTimeout(() => {
+        if (!this.deps.isQuarantineAwaitingReload?.(item.tabId)) return;
+        const retryAt = Date.now();
+        this.reloadedAt.set(item.tabId, retryAt);
+        this.deps.markQuarantineReload?.(item.tabId, retryAt);
+        this.deps.watchRestoreReload?.(item.tabId, retryAt, item.containerId);
+        void run();
+      }, QUARANTINE_WATCHDOG_MS);
+      if (typeof timer === "object" && "unref" in timer) timer.unref();
+    }
+  }
+
   /** Puts a decision into effect. True when the tab went into a container. */
   private async apply(tab: TabLike, result: MatchResult): Promise<boolean> {
     const tabId = tab.id!;
     const url = this.addressOf(tab);
     const onHeldPage = heldPageTarget(urlOf(tab), this.deps.heldPage) !== null;
     if (result.kind === "container") {
-      this.blocked.delete(tabId);
+      const wasBlocked = await this.isGateBlocked(tabId);
+      this.deps.quarantine?.(tabId, result.containerId);
+      let activeAt: number;
       try {
-        await this.deps.assign(tabId, result.containerId);
+        activeAt = await this.deps.assign(tabId, result.containerId);
       } catch (error) {
+        this.deps.clearQuarantine?.(tabId);
         this.deps.log(
           "error",
           `tab ${tabId} could not be restored into ${result.containerId}`,
@@ -650,25 +1006,19 @@ export class TabRestore {
         await this.clear(tabId);
         return false;
       }
-      this.state.records = this.state.records.filter(
-        (r) => r.key !== result.record || !(isClosed(r) || r.prev),
-      );
+      if (result.record) {
+        this.state.records = this.state.records.filter(
+          (r) => r.key !== result.record || !(isClosed(r) || r.prev),
+        );
+      }
       this.deps.log(
         "info",
         `tab ${tabId} restored into ${result.containerId} (${result.evidence})`,
         url,
       );
-      // Not loaded yet (restored "unloaded" or discarded): it loads in the container when the user opens it.
-      if (tab.status !== "unloaded" && !tab.discarded) {
-        this.reloadedAt.set(tabId, Date.now());
-        await this.deps.prepareNavigation(url);
-        // A waiting tab shows SplitSession's page: it goes to the address it stood for.
-        await (
-          onHeldPage
-            ? this.deps.b.tabs.update(tabId, { url })
-            : this.deps.b.tabs.reload(tabId)
-        ).catch(() => {});
-      }
+      await this.reloadAssignedBatch([
+        { tabId, containerId: result.containerId, activeAt, wasBlocked },
+      ]);
       this.scheduleSnapshot();
       return true;
     }

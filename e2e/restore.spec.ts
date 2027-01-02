@@ -821,3 +821,238 @@ test("browser restart: container tabs return before their first request, groups 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("three active windows on the same origin (plain first + two marked groups with shifted URL): each restores its own account and keeps jars clean", async () => {
+  test.setTimeout(90_000);
+  const dir = mkdtempSync(path.join(tmpdir(), "facet-restore-3win-"));
+  try {
+    let ctx = await launch(dir);
+    let sw = await workerOf(ctx);
+    let api = apiOf(sw);
+    await api("listContainers");
+    const A = await api<{ id: string }>("createContainer", { name: "Muse A" });
+    const B = await api<{ id: string }>("createContainer", { name: "Muse B" });
+    await api("updateSettings", { strictMode: true });
+
+    const realSetup = await ctx.newPage();
+    await realSetup.goto(setCookie("a.localhost", "who=real"));
+    await realSetup.close();
+
+    // Window 1 (lowest windowId): plain active tab on /whoami?m=1
+    const plainWin = await sw.evaluate(
+      async (u) => {
+        const w = await (globalThis as any).chrome.windows.create({ url: u });
+        return { windowId: w.id as number, tabId: w.tabs[0].id as number };
+      },
+      at("a.localhost", "/whoami?m=1"),
+    );
+    await loaded(sw, plainWin.tabId, "?m=1");
+
+    const openWinContainer = async (
+      containerId: string,
+      cookie: string,
+      url: string,
+    ) => {
+      const winId = await sw.evaluate(
+        async () =>
+          (
+            await (globalThis as any).chrome.windows.create({
+              url: "about:blank",
+            })
+          ).id as number,
+      );
+      const tabId = await api<number>(
+        "openInContainer",
+        setCookie("a.localhost", cookie),
+        containerId,
+        { active: true, windowId: winId },
+      );
+      await loaded(sw, tabId, "/set");
+      await sw.evaluate(
+        ([t, u]) => (globalThis as any).chrome.tabs.update(t, { url: u }),
+        [tabId, url] as const,
+      );
+      await loaded(sw, tabId, new URL(url).search);
+      // Close the initial blank tab so each window has one active tab.
+      await sw.evaluate(
+        async ([w, keep]) => {
+          const tabs = await (globalThis as any).chrome.tabs.query({
+            windowId: w,
+          });
+          for (const t of tabs) {
+            if (t.id !== keep)
+              await (globalThis as any).chrome.tabs.remove(t.id);
+          }
+        },
+        [winId, tabId] as const,
+      );
+      return tabId;
+    };
+
+    const aTab = await openWinContainer(
+      A.id,
+      "who=alice",
+      at("a.localhost", "/whoami?m=1"),
+    );
+    const bTab = await openWinContainer(
+      B.id,
+      "who=bob",
+      at("a.localhost", "/whoami?m=1"),
+    );
+    // Ensure both tabs sit in their marked groups before flush
+    await expect
+      .poll(() =>
+        sw.evaluate(
+          async (ids) => {
+            const c = (globalThis as any).chrome;
+            const res = await Promise.all(
+              ids.map(async (id: number) => (await c.tabs.get(id)).groupId),
+            );
+            return res.every((g: number) => g >= 0);
+          },
+          [aTab, bTab],
+        ),
+      )
+      .toBe(true);
+    await api("flushRestore");
+
+    // Simulate shifted URL in Container A right before shutdown (without waiting for snapshot rewrite)
+    await sw.evaluate(
+      ([t, u]) => (globalThis as any).chrome.tabs.update(t, { url: u }),
+      [aTab, at("a.localhost", "/whoami?m=shifted")] as const,
+    );
+    await loaded(sw, aTab, "?m=shifted");
+    await ctx.close();
+
+    ctx = await launch(dir);
+    sw = await workerOf(ctx);
+    api = apiOf(sw);
+    await api("listContainers");
+
+    const status = await api<{ held: unknown[] }>("getRestoreStatus");
+    expect(status.held).toEqual([]);
+    const list =
+      await api<Array<{ tabId: number; containerId: string }>>("listTabs");
+    expect(list.map((t) => t.containerId).sort()).toEqual([A.id, B.id].sort());
+
+    const jarA = await api<Array<{ name: string; value: string }>>(
+      "getJar",
+      A.id,
+    );
+    const jarB = await api<Array<{ name: string; value: string }>>(
+      "getJar",
+      B.id,
+    );
+    expect(jarA.find((c) => c.name === "who")?.value).toBe("alice");
+    expect(jarB.find((c) => c.name === "who")?.value).toBe("bob");
+    expect(
+      jarA.some((c) => c.value === "real") ||
+        jarB.some((c) => c.value === "real"),
+    ).toBe(false);
+
+    await ctx.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("active restored tab whose regular-profile document fires a /set XHR before reload does not poison the container jar", async () => {
+  test.setTimeout(90_000);
+  const dir = mkdtempSync(path.join(tmpdir(), "facet-restore-xhr-"));
+  try {
+    let ctx = await launch(dir);
+    let sw = await workerOf(ctx);
+    let api = apiOf(sw);
+    await api("listContainers");
+    const A = await api<{ id: string }>("createContainer", {
+      name: "Quarantine A",
+    });
+    await api("updateSettings", { strictMode: true });
+
+    const realSetup = await ctx.newPage();
+    await realSetup.goto(setCookie("a.localhost", "who=real"));
+    await realSetup.close();
+
+    const winId = await sw.evaluate(
+      async () =>
+        (
+          await (globalThis as any).chrome.windows.create({
+            url: "about:blank",
+          })
+        ).id as number,
+    );
+    const aTab = await api<number>(
+      "openInContainer",
+      setCookie("a.localhost", "who=alice"),
+      A.id,
+      { active: true, windowId: winId },
+    );
+    await loaded(sw, aTab, "/set");
+    await sw.evaluate(
+      ([t, u]) => (globalThis as any).chrome.tabs.update(t, { url: u }),
+      [aTab, at("a.localhost", "/restore-xhr")] as const,
+    );
+    await loaded(sw, aTab, "/restore-xhr");
+    await sw.evaluate(
+      async ([w, keep]) => {
+        const tabs = await (globalThis as any).chrome.tabs.query({
+          windowId: w,
+        });
+        for (const t of tabs) {
+          if (t.id !== keep) await (globalThis as any).chrome.tabs.remove(t.id);
+        }
+      },
+      [winId, aTab] as const,
+    );
+    await expect
+      .poll(() =>
+        sw.evaluate(
+          async (id) =>
+            (await (globalThis as any).chrome.tabs.get(id)).groupId as number,
+          aTab,
+        ),
+      )
+      .toBeGreaterThanOrEqual(0);
+    await expect
+      .poll(
+        async () =>
+          (
+            await api<Array<{ name: string; value: string }>>("getJar", A.id)
+          ).find((c) => c.name === "who")?.value,
+      )
+      .toBe("alice");
+    // Wait past the 150 ms jar persistence debounce before closing the browser.
+    await new Promise((r) => setTimeout(r, 300));
+    await api("flushRestore");
+    await ctx.close();
+
+    ctx = await launch(dir);
+    sw = await workerOf(ctx);
+    api = apiOf(sw);
+    await api("listContainers");
+
+    await expect
+      .poll(
+        async () =>
+          (await api<Array<{ tabId: number; containerId: string }>>("listTabs"))
+            .length,
+        { timeout: 10_000 },
+      )
+      .toBe(1);
+    const restoredTab = (
+      await api<Array<{ tabId: number; containerId: string }>>("listTabs")
+    )[0]!;
+    await loaded(sw, restoredTab.tabId, "/restore-xhr");
+    // Give any racing XHR time to arrive before checking jar contents.
+    await new Promise((r) => setTimeout(r, 500));
+    const jarA = await api<Array<{ name: string; value: string }>>(
+      "getJar",
+      A.id,
+    );
+    expect(jarA.find((c) => c.name === "who")?.value).toBe("alice");
+    expect(jarA.some((c) => c.value === "real")).toBe(false);
+    await ctx.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

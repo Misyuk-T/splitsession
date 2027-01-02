@@ -272,6 +272,20 @@ const server = createServer(async (req, res) => {
         { "set-cookie": values },
       );
     }
+    case "/restore-xhr": {
+      // Simulates an active regular-profile tab firing an auth-refresh XHR setting who=real before restore reloads it.
+      const poison = cookieHeader.includes("who=real")
+        ? `<script>setTimeout(() => fetch('/set?c=' + encodeURIComponent('who=real; Max-Age=86400; Path=/')), 0);</script>`
+        : "";
+      return send(
+        res,
+        200,
+        page(
+          "restore-xhr",
+          `<pre id="cookies">${esc(cookieHeader)}</pre>${poison}`,
+        ),
+      );
+    }
     case "/heavy": {
       // A cookie-heavy page (rule-budget e2e): Domain and host-only cookies of every SameSite kind, a `mark` naming the
       // container that loaded it, and two embedded widgets that set partitioned (CHIPS) cookies under this top-level site.

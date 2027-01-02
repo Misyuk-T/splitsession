@@ -123,7 +123,10 @@ on by default). How it works is in decisions.md ("Container tabs that come back"
   restores the session, before the extension's rules are in force (measured with the extension loaded from the command
   line, as in the e2e; for an extension installed normally not verified, and assumed to be the same). Their first request
   goes out as the real profile (the site sees the real account's cookies for that address, and may set cookies in the real
-  profile); SplitSession then matches the tab and loads it again in its container. Same class of hole as `#ctr=`.
+  profile); SplitSession then matches the tab and loads it again in its container. Since 0.2.5, pre-reload `Set-Cookie`
+  responses (including XHR, fetch, and subresources) and `document.cookie` writes from that regular-profile document are
+  quarantined until a validated container reload commits, so they cannot overwrite the container jar. Same class of hole as
+  `#ctr=`.
 - **Not held: requests of an open container tab while the extension restarts (an update, and the bridge's one-shot restart
   after the `nativeMessaging` grant).** The session rules go with the old worker and are back a few hundred milliseconds
   later; a request the tab sends in between goes out with the regular profile's cookies, and its `Set-Cookie` is ignored (the

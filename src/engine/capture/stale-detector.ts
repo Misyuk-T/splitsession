@@ -89,6 +89,7 @@ export interface StaleDetectorOptions {
 interface AssignmentWindow {
   tabId: number;
   activeAt: number;
+  lookbackMs: number;
   /** True when a header could not have come from the container's rules. */
   isForeign: (send: MainFrameSend) => boolean;
 }
@@ -245,9 +246,10 @@ export class StaleNavigationDetector {
     tabId: number,
     activeAt: number,
     isForeign: (send: MainFrameSend) => boolean,
+    lookbackMs = this.lookbackMs,
   ): Renavigation[] {
     this.prune();
-    const window: AssignmentWindow = { tabId, activeAt, isForeign };
+    const window: AssignmentWindow = { tabId, activeAt, lookbackMs, isForeign };
     this.assignments = this.assignments.filter((a) => a.tabId !== tabId);
     this.assignments.push(window);
     let latest: MainFrameSend | undefined;
@@ -293,7 +295,7 @@ export class StaleNavigationDetector {
 
   private inAssignment(send: MainFrameSend, a: AssignmentWindow): boolean {
     if (
-      send.sentAt < a.activeAt - this.lookbackMs ||
+      send.sentAt < a.activeAt - a.lookbackMs ||
       send.sentAt >= a.activeAt + this.lagMs
     )
       return false;

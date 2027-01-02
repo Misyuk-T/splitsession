@@ -9,6 +9,7 @@ export interface TabLike {
   url?: string;
   pendingUrl?: string;
   groupId?: number;
+  splitViewId?: number;
   status?: string;
   discarded?: boolean;
   title?: string;
@@ -19,8 +20,12 @@ export interface RestoreBrowser {
   tabs: {
     query(q: object): Promise<TabLike[]>;
     get(id: number): Promise<TabLike>;
-    reload(id: number): Promise<void>;
+    reload(
+      id: number,
+      reloadProperties?: { bypassCache?: boolean },
+    ): Promise<void>;
     update(id: number, props: { url: string }): Promise<unknown>;
+    ungroup?(tabIds: number | number[]): Promise<void>;
   };
   tabGroups: {
     query(q: object): Promise<Array<{ id: number; title?: string }>>;
@@ -52,11 +57,21 @@ export interface RestoreDeps {
   containerTabs(): Array<[number, ContainerId]>;
   hasContainer(id: ContainerId): boolean;
   isContainerTab(tabId: number): boolean;
-  /** `Facet.assign`: puts the tab in the container (it calls `clearSync` itself); throws when the rules fail. */
-  assign(tabId: number, containerId: ContainerId): Promise<void>;
+  /** `Facet.assign`: puts the tab in the container (it calls `clearSync` itself); resolves with `activeAt`. */
+  assign(tabId: number, containerId: ContainerId): Promise<number>;
   /** Recompiles this module's session rules (`RESTORE_KEY`); resolves once they are installed. */
   invalidate(): Promise<boolean>;
   prepareNavigation(url: string | undefined): Promise<void>;
+  /** Quarantine hooks for loaded tabs restored into a container (`CookieCapture`). */
+  quarantine?(tabId: number, containerId: ContainerId): void;
+  markQuarantineReload?(tabId: number, at: number): void;
+  clearQuarantine?(tabId: number): void;
+  isQuarantineAwaitingReload?(tabId: number): boolean;
+  watchRestoreReload?(
+    tabId: number,
+    reloadStartedAt: number,
+    containerId: ContainerId,
+  ): void;
   /** The extension page a waiting tab shows, without its query (`held.html`). */
   heldPage: string;
   /** The set of waiting tabs changed (`tabIds`: those added or removed): badges follow. */
@@ -83,7 +98,10 @@ export interface RestoreStatus {
   oneClick: number;
 }
 
-export const urlOf = (t: TabLike): string => t.url || t.pendingUrl || "";
+export const urlOf = (t: TabLike): string =>
+  (!t.url || t.url === "about:blank") && t.pendingUrl
+    ? t.pendingUrl
+    : t.url || t.pendingUrl || "";
 
 export const toLive = (t: TabLike): LiveTab => ({
   id: t.id!,
@@ -91,4 +109,5 @@ export const toLive = (t: TabLike): LiveTab => ({
   index: t.index,
   url: urlOf(t),
   groupId: t.groupId ?? -1,
+  ...(t.splitViewId !== undefined ? { splitViewId: t.splitViewId } : {}),
 });

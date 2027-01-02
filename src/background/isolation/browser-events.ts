@@ -71,7 +71,7 @@ export class BrowserEvents {
     this.d.capture.noteSend(details);
   }
 
-  /** `webRequest.onCompleted` and `onErrorOccurred` (frames). */
+  /** `webRequest.onCompleted` and `onErrorOccurred` (all URLs). */
   handleRequestDone(details: {
     requestId: string;
     tabId?: number;
@@ -80,18 +80,18 @@ export class BrowserEvents {
     error?: string;
   }): void {
     this.d.capture.forgetSend(details.requestId);
-    if (
-      details.error !== undefined &&
-      details.tabId !== undefined &&
-      details.url !== undefined
-    ) {
-      const failed = {
-        tabId: details.tabId,
-        url: details.url,
-        type: details.type,
-        error: details.error,
-      };
-      void this.d.ready().then(() => this.d.restore.requestFailed(failed));
+    if (details.error !== undefined && details.type === "main_frame") {
+      if (details.tabId !== undefined)
+        this.d.capture.noteMainFrameError(details.tabId, details.requestId);
+      if (details.tabId !== undefined && details.url !== undefined) {
+        const failed = {
+          tabId: details.tabId,
+          url: details.url,
+          type: details.type,
+          error: details.error,
+        };
+        void this.d.ready().then(() => this.d.restore.requestFailed(failed));
+      }
     }
     this.d.capture.runDeferred(details.requestId);
   }
@@ -207,8 +207,15 @@ export class BrowserEvents {
     tabId: number;
     frameId: number;
     url: string;
+    timeStamp?: number;
   }): void {
     if (details.tabId < 0) return;
+    if (details.frameId === 0)
+      this.d.capture.noteMainFrameCommitted(
+        details.tabId,
+        details.url,
+        details.timeStamp ?? Date.now(),
+      );
     if (details.frameId === 0 && details.url === "about:blank")
       this.d.own.blankCommittedIn(details.tabId);
     void this.d.ready().then(async () => {

@@ -22,6 +22,8 @@ export interface LiveTab {
   /** `url`, or `pendingUrl` while the first navigation has not committed. */
   url: string;
   groupId: number;
+  /** Chrome 140+: the split view the tab is in (-1 or absent: none). */
+  splitViewId?: number;
 }
 
 export interface WindowLayout {

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { RESTORE_STATE_KEY, windowSignature } from "../core";
+import { groupTitle, RESTORE_STATE_KEY, windowSignature } from "../core";
 import type { StorageAreaLike } from "../engine/storage/storage-area";
+import { waitForStableTabs } from "./restore/stable-tabs";
+import { urlOf } from "./restore/types";
 import { type RestoreBrowser, type RestoreDeps, TabRestore } from "./restore";
 
 const HELD = "chrome-extension://abc/held.html";
@@ -33,12 +35,27 @@ function make(
     index: number;
     url: string;
     groupId?: number;
+    status?: string;
+    discarded?: boolean;
+    splitViewId?: number;
   }>,
+  groups: Array<{ id: number; title?: string }> = [],
 ) {
   const local = area();
   const session = area();
   const updates: Array<[number, string]> = [];
+  const reloads: Array<[number, { bypassCache?: boolean } | undefined]> = [];
+  const ungrouped: Array<number | number[]> = [];
   const held: number[][] = [];
+  const quarantined: number[] = [];
+  const clearedQuarantine: number[] = [];
+  const markedReload: number[] = [];
+  const watchedReload: number[] = [];
+  const awaitingReload = new Set<number>();
+  let assignImpl: (
+    tabId: number,
+    containerId: string,
+  ) => Promise<number> = async () => Date.now();
   const b = {
     tabs: {
       query: async () => tabs.map((t) => ({ groupId: -1, ...t })),
@@ -46,11 +63,13 @@ function make(
         groupId: -1,
         ...tabs.find((t) => t.id === id)!,
       }),
-      reload: async () => {},
+      reload: async (id: number, props?: { bypassCache?: boolean }) =>
+        void reloads.push([id, props]),
       update: async (id: number, props: { url: string }) =>
         void updates.push([id, props.url]),
+      ungroup: async (ids: number | number[]) => void ungrouped.push(ids),
     },
-    tabGroups: { query: async () => [] },
+    tabGroups: { query: async () => groups },
     sessions: { getRecentlyClosed: async () => [] },
     webNavigation: { getFrame: async () => null },
     declarativeNetRequest: {
@@ -64,15 +83,37 @@ function make(
     session,
     log: Object.assign(() => {}, { entries: () => [] }) as never,
     containerTabs: () => [[2, "work"]],
-    hasContainer: () => true,
+    hasContainer: (id) => id === "work" || id === "home",
     isContainerTab: (id) => id === 2,
-    assign: async () => {},
+    assign: (id, cid) => assignImpl(id, cid),
     invalidate: async () => true,
     prepareNavigation: async () => {},
+    quarantine: (id) => void quarantined.push(id),
+    markQuarantineReload: (id) => void markedReload.push(id),
+    clearQuarantine: (id) => void clearedQuarantine.push(id),
+    isQuarantineAwaitingReload: (id) => awaitingReload.has(id),
+    watchRestoreReload: (id) => void watchedReload.push(id),
     heldPage: HELD,
     heldChanged: (ids) => void held.push(ids),
   };
-  return { restore: new TabRestore(deps), local, updates, held, tabs };
+  return {
+    restore: new TabRestore(deps),
+    local,
+    updates,
+    reloads,
+    ungrouped,
+    held,
+    tabs,
+    groups,
+    quarantined,
+    clearedQuarantine,
+    markedReload,
+    watchedReload,
+    awaitingReload,
+    setAssign: (fn: typeof assignImpl) => {
+      assignImpl = fn;
+    },
+  };
 }
 
 describe("TabRestore: the window snapshot follows a closed plain tab", () => {
@@ -131,5 +172,198 @@ describe("TabRestore: the window snapshot follows a closed plain tab", () => {
       await vi.advanceTimersByTimeAsync(60);
     }
     expect(writes).toHaveBeenCalled();
+  });
+});
+
+describe("TabRestore 0.2.5: staged matching, marked groups, quarantine, and recovery", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("urlOf preserves held.html and prefers pendingUrl for about:blank", () => {
+    expect(
+      urlOf({
+        windowId: 1,
+        index: 0,
+        url: `${HELD}?u=https%3A%2F%2Fa.example.com%2F`,
+        pendingUrl: "https://a.example.com/",
+      }),
+    ).toBe(`${HELD}?u=https%3A%2F%2Fa.example.com%2F`);
+    expect(
+      urlOf({
+        windowId: 1,
+        index: 0,
+        url: "about:blank",
+        pendingUrl: U("next"),
+      }),
+    ).toBe(U("next"));
+  });
+
+  it("waitForStableTabs waits for empty group title to populate, bounded at 1 s", async () => {
+    let calls = 0;
+    const tabs = [{ id: 1, windowId: 1, index: 0, url: U("a"), groupId: 5 }];
+    const p = waitForStableTabs(
+      async () => tabs,
+      async () => {
+        calls++;
+        return [{ id: 5, title: calls >= 6 ? groupTitle("Work", "work") : "" }];
+      },
+    );
+    await vi.advanceTimersByTimeAsync(1_200);
+    await p;
+    expect(calls).toBeGreaterThanOrEqual(6);
+
+    // Permanently empty unnamed group stops around 1 s (not full 3 s)
+    let emptyCalls = 0;
+    const p2 = waitForStableTabs(
+      async () => tabs,
+      async () => {
+        emptyCalls++;
+        return [{ id: 5, title: "" }];
+      },
+    );
+    await vi.advanceTimersByTimeAsync(1_500);
+    await p2;
+    expect(emptyCalls).toBeLessThan(20);
+  });
+
+  it("two shifted tabs of the same container reload their current URL (neither jumps to the other's URL)", async () => {
+    const tabs = [
+      { id: 10, windowId: 1, index: 0, url: U("login"), groupId: 7 },
+      { id: 11, windowId: 2, index: 0, url: U("login"), groupId: 8 },
+    ];
+    const groups = [
+      { id: 7, title: groupTitle("Work", "work") },
+      { id: 8, title: groupTitle("Work", "work") },
+    ];
+    const f = make(tabs, groups);
+    f.local.data.set(RESTORE_STATE_KEY, {
+      records: [
+        { key: "r1", containerId: "work", url: U("acct/1"), at: 1 },
+        { key: "r2", containerId: "work", url: U("acct/2"), at: 1 },
+      ],
+      windows: [],
+    });
+    expect(await f.restore.load(tabs, true)).toBe(true);
+    const pass = f.restore.startupPass();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pass;
+    expect(f.updates).toEqual([]);
+    expect(f.reloads).toEqual([
+      [10, { bypassCache: true }],
+      [11, { bypassCache: true }],
+    ]);
+    expect(f.quarantined).toEqual([10, 11]);
+    expect(f.markedReload).toEqual([10, 11]);
+    expect(f.watchedReload).toEqual([10, 11]);
+  });
+
+  it("single shifted tab with unique prev URL redirects back to record.url, and failed assign does not claim record", async () => {
+    const tabs = [
+      { id: 10, windowId: 1, index: 0, url: U("login"), groupId: 7 },
+      { id: 11, windowId: 2, index: 0, url: U("inbox"), groupId: 8 },
+    ];
+    const groups = [
+      { id: 7, title: groupTitle("Work", "work") },
+      { id: 8, title: groupTitle("Work", "work") },
+    ];
+    const f = make(tabs, groups);
+    f.local.data.set(RESTORE_STATE_KEY, {
+      records: [{ key: "r1", containerId: "work", url: U("inbox"), at: 1 }],
+      windows: [],
+    });
+    // Fail assignment for tab 11 (exact group match in Stage 2) -> record stays unclaimed for Stage 3
+    f.setAssign(async (id) => {
+      if (id === 11) throw new Error("dnr limit");
+      return Date.now();
+    });
+    expect(await f.restore.load(tabs, true)).toBe(true);
+    const pass = f.restore.startupPass();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pass;
+    expect(f.clearedQuarantine).toContain(11);
+    expect(f.updates).toEqual([[10, U("inbox")]]);
+  });
+
+  it("window -> plain inside a misleading marked group ungroups the tab", async () => {
+    const sig = windowSignature([U("a"), U("b")]);
+    const tabs = [
+      { id: 10, windowId: 1, index: 0, url: U("a"), groupId: -1 },
+      { id: 11, windowId: 1, index: 1, url: U("b"), groupId: 7 },
+    ];
+    const groups = [{ id: 7, title: groupTitle("Work", "work") }];
+    const f = make(tabs, groups);
+    f.local.data.set(RESTORE_STATE_KEY, {
+      records: [
+        {
+          key: "r1",
+          containerId: "work",
+          url: U("a"),
+          windowSig: sig,
+          pos: 0,
+          at: 1,
+        },
+      ],
+      windows: [{ sig, at: 1 }],
+    });
+    expect(await f.restore.load(tabs, true)).toBe(true);
+    const pass = f.restore.startupPass();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pass;
+    expect(f.ungrouped).toEqual([11]);
+  });
+
+  it("re-reads live tab after assign (unloaded -> loading triggers reload) and watchdog retries once", async () => {
+    const tabs = [
+      {
+        id: 10,
+        windowId: 1,
+        index: 0,
+        url: U("inbox"),
+        groupId: 7,
+        status: "unloaded",
+      },
+    ];
+    const groups = [{ id: 7, title: groupTitle("Work", "work") }];
+    const f = make(tabs, groups);
+    f.local.data.set(RESTORE_STATE_KEY, {
+      records: [{ key: "r1", containerId: "work", url: U("inbox"), at: 1 }],
+      windows: [],
+    });
+    f.setAssign(async () => {
+      tabs[0]!.status = "loading";
+      f.awaitingReload.add(10);
+      return Date.now();
+    });
+    expect(await f.restore.load(tabs, true)).toBe(true);
+    const pass = f.restore.startupPass();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pass;
+    expect(f.reloads).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_600);
+    expect(f.reloads).toHaveLength(2);
+    f.awaitingReload.delete(10);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.reloads).toHaveLength(2);
+  });
+
+  it("isWaiting checks held only (never blocked), blocked clears on commit, and isPending tracks undecided tabs", async () => {
+    const tabs = [{ id: 10, windowId: 1, index: 0, url: U("inbox") }];
+    const f = make(tabs);
+    f.local.data.set(RESTORE_STATE_KEY, {
+      records: [{ key: "r1", containerId: "work", url: U("inbox"), at: 1 }],
+      windows: [],
+    });
+    expect(await f.restore.load(tabs, true)).toBe(true);
+    expect(f.restore.isPending(10)).toBe(true);
+    expect(f.restore.isWaiting(10)).toBe(false);
+    f.restore.requestFailed({
+      tabId: 10,
+      url: U("inbox"),
+      type: "main_frame",
+      error: "net::ERR_BLOCKED_BY_CLIENT",
+    });
+    expect(f.restore.isWaiting(10)).toBe(false);
+    f.restore.tabCommitted(10, U("inbox"), undefined);
+    expect(f.restore.isWaiting(10)).toBe(false);
   });
 });

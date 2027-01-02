@@ -7,6 +7,7 @@ import {
   cookieKey,
   type CookieSnapshotReply,
   deleteWhere,
+  gateKey,
   hostnameOf,
   isSecureUrl,
   parseSetCookie,
@@ -34,6 +35,8 @@ type MessageSender = Browser.runtime.MessageSender;
 
 /** How long after `updateSessionRules` resolved a request may still have been set up with the previous rules. */
 const ASSIGNMENT_LAG_MS = 1_000;
+const RECENT_JAR_VALUE_TTL_MS = ASSIGNMENT_LAG_MS * 2;
+const MAX_RECENT_JAR_VALUES = 200;
 const SETTLE_WAIT_MS = 60;
 /** A re-navigation waits this long at most for its stale request to finish. */
 const RENAVIGATE_WAIT_MS = 3_000;
@@ -48,6 +51,17 @@ interface SendRecord {
    * response is on its way). Undefined while unknown (engine not ready, tab not registered yet): judged on harvest.
    */
   fromJar?: boolean;
+  /** Immutable distrust flag set for pre-quarantine, quarantined, or untrusted redirect requests. */
+  quarantined?: boolean;
+}
+
+interface QuarantineState {
+  containerId: ContainerId;
+  reloadStartedAt: number | null;
+  allowedRequestId: string | null;
+  allowedUrl: string | null;
+  responseReceived: boolean;
+  committedUrl: string | null;
 }
 
 const CHANGED: ReadonlySet<UpsertOutcome> = new Set([
@@ -79,6 +93,7 @@ const cookieHeaderOf = (
 export interface CookieCaptureDeps extends EngineCore {
   rules: SessionRuleManager;
   detector: StaleNavigationDetector;
+  now?: () => number;
 }
 
 /**
@@ -110,25 +125,161 @@ export class CookieCapture {
     lagMs: ASSIGNMENT_LAG_MS,
   });
 
-  constructor(private readonly d: CookieCaptureDeps) {}
+  /** Post-assignment quarantine for tabs that may hold a live regular-profile document until a fresh reload commits. */
+  private readonly quarantined = new Map<number, QuarantineState>();
+  /** Recently replaced/deleted jar values so rotating cookies during `ASSIGNMENT_LAG_MS` are still recognized. */
+  private readonly recentJarValues = new Map<
+    ContainerId,
+    Array<{ name: string; value: string; until: number }>
+  >();
+
+  private readonly now: () => number;
+  private readonly workerStartedAt: number;
+
+  constructor(private readonly d: CookieCaptureDeps) {
+    this.now = d.now ?? Date.now;
+    this.workerStartedAt = this.now();
+  }
+
+  // ---------------------------------------------------------------- quarantine
+
+  isQuarantined(tabId: number): boolean {
+    return this.quarantined.has(tabId);
+  }
+
+  isQuarantineAwaitingReload(tabId: number): boolean {
+    const q = this.quarantined.get(tabId);
+    return q !== undefined && q.allowedRequestId === null;
+  }
+
+  quarantine(tabId: number, containerId: ContainerId): void {
+    this.quarantined.set(tabId, {
+      containerId,
+      reloadStartedAt: null,
+      allowedRequestId: null,
+      allowedUrl: null,
+      responseReceived: false,
+      committedUrl: null,
+    });
+    // Mark every already in-flight request of this tab as distrusted so a later redirect hop cannot regain trust.
+    for (const send of this.sends.values()) {
+      if (send.tabId === tabId) send.quarantined = true;
+    }
+  }
+
+  markQuarantineReload(tabId: number, at: number): void {
+    const q = this.quarantined.get(tabId);
+    if (q) q.reloadStartedAt = at;
+  }
+
+  clearQuarantine(tabId: number): void {
+    this.quarantined.delete(tabId);
+  }
+
+  noteMainFrameError(tabId: number, requestId: string): void {
+    const q = this.quarantined.get(tabId);
+    if (!q || q.allowedRequestId !== requestId) return;
+    q.allowedRequestId = null;
+    q.allowedUrl = null;
+    q.responseReceived = false;
+    q.committedUrl = null;
+  }
+
+  noteMainFrameCommitted(tabId: number, url: string, timeStamp: number): void {
+    const q = this.quarantined.get(tabId);
+    if (
+      q !== undefined &&
+      q.allowedRequestId !== null &&
+      q.responseReceived &&
+      q.reloadStartedAt !== null &&
+      timeStamp >= q.reloadStartedAt &&
+      gateKey(url) !== null &&
+      gateKey(url) === gateKey(q.committedUrl ?? undefined)
+    ) {
+      this.quarantined.delete(tabId);
+    }
+  }
+
+  private rememberRecentValue(
+    containerId: ContainerId,
+    name: string,
+    value: string,
+    now: number,
+  ): void {
+    const list = (this.recentJarValues.get(containerId) ?? []).filter(
+      (entry) => entry.until > now,
+    );
+    list.push({ name, value, until: now + RECENT_JAR_VALUE_TTL_MS });
+    this.recentJarValues.set(
+      containerId,
+      list.length > MAX_RECENT_JAR_VALUES
+        ? list.slice(-MAX_RECENT_JAR_VALUES)
+        : list,
+    );
+  }
 
   // ---------------------------------------------------------------- webRequest
 
-  /** `webRequest.onSendHeaders` (frames). */
+  /** `webRequest.onSendHeaders` (all URLs). */
   noteSend(details: WebRequestDetails): void {
     if (details.tabId < 0) return;
     const cookie = cookieHeaderOf(details.requestHeaders);
+    const prevSend = this.sends.get(details.requestId);
+    const q = this.quarantined.get(details.tabId);
     const record: SendRecord = {
       tabId: details.tabId,
       sentAt: details.timeStamp,
       cookie,
     };
+    if (prevSend?.quarantined === true) {
+      record.quarantined = true;
+      if (q && q.allowedRequestId === details.requestId) {
+        q.allowedRequestId = null;
+        q.allowedUrl = null;
+        q.responseReceived = false;
+        q.committedUrl = null;
+      }
+    } else if (q !== undefined) {
+      const eligible =
+        details.type === "main_frame" &&
+        q.reloadStartedAt !== null &&
+        details.timeStamp >= q.reloadStartedAt;
+      const rec = this.d.tabs.get(details.tabId);
+      const valid =
+        eligible &&
+        rec?.containerId === q.containerId &&
+        rec.activeSince !== null &&
+        details.timeStamp >= rec.activeSince &&
+        this.headerFromJar(rec.containerId, cookie);
+      if (valid) {
+        if (q.allowedRequestId !== details.requestId) {
+          q.allowedRequestId = details.requestId;
+          q.responseReceived = false;
+          q.committedUrl = null;
+        }
+        q.allowedUrl = details.url;
+        record.quarantined = false;
+      } else {
+        record.quarantined = true;
+        if (q.allowedRequestId === details.requestId) {
+          q.allowedRequestId = null;
+          q.allowedUrl = null;
+          q.responseReceived = false;
+          q.committedUrl = null;
+        }
+      }
+    }
     this.sends.set(details.requestId, record);
     // The verdict belongs to the moment of sending. Registered before `noteResponse`'s own wait on `ready()`, so it
     // runs first.
     void this.d.ready().then(() => {
       const rec = this.d.tabs.get(details.tabId);
-      if (rec) record.fromJar = this.headerFromJar(rec.containerId, cookie);
+      if (
+        rec &&
+        (rec.activeSince === null ||
+          details.timeStamp < rec.activeSince + ASSIGNMENT_LAG_MS)
+      )
+        record.fromJar = this.headerFromJar(rec.containerId, cookie);
     });
     if (this.sends.size > 5_000) {
       // Requests that never reported completion: forget the old ones.
@@ -167,7 +318,7 @@ export class CookieCapture {
   noteResponse(details: WebRequestDetails): void {
     if (details.tabId < 0) return;
     const key = `${details.requestId}|${details.url}|${details.statusCode ?? ""}`;
-    const now = Date.now();
+    const now = this.now();
     if (this.harvested.has(key)) return;
     this.harvested.set(key, now);
     if (this.harvested.size > 2000)
@@ -175,18 +326,53 @@ export class CookieCapture {
     const headers = setCookieHeaders(details.responseHeaders);
     // Capture the trust decision inputs now: the send record is gone once the request completes.
     const send = this.sends.get(details.requestId);
-    void this.d.ready().then(() => this.harvest(details, headers, send));
+    const q = this.quarantined.get(details.tabId);
+    const quarantinedResponse =
+      send?.quarantined === true ||
+      (q !== undefined &&
+        !(
+          details.type === "main_frame" &&
+          q.allowedRequestId === details.requestId
+        ));
+    if (
+      !quarantinedResponse &&
+      q !== undefined &&
+      details.type === "main_frame" &&
+      q.allowedRequestId === details.requestId &&
+      details.statusCode !== undefined &&
+      (details.statusCode < 300 || details.statusCode >= 400)
+    ) {
+      q.responseReceived = true;
+      q.committedUrl = details.url;
+    }
+    void this.d
+      .ready()
+      .then(() => this.harvest(details, headers, send, quarantinedResponse));
   }
 
   forgetTab(tabId: number): void {
     this.recentResponses.delete(tabId);
+    this.quarantined.delete(tabId);
   }
 
-  /** True when every cookie in a sent header exists in the container jar: the request went out under its rules. */
+  /** True when every cookie in a sent header exists in the container jar (or just rotated out): isolated request. */
   headerFromJar(containerId: ContainerId, header: string | null): boolean {
     const pairs = parseCookieHeader(header);
     if (pairs.length === 0) return true;
     const jar = this.d.containers.jar(containerId).all();
+    const now = this.now();
+    const recent = this.recentJarValues.get(containerId);
+    if (recent) {
+      const fresh = recent.filter((entry) => entry.until > now);
+      if (fresh.length === 0) this.recentJarValues.delete(containerId);
+      else if (fresh.length !== recent.length)
+        this.recentJarValues.set(containerId, fresh);
+      return pairs.every(
+        ([name, value]) =>
+          jar.some((c) => c.name === name && c.value === value) ||
+          fresh.some((c) => c.name === name && c.value === value),
+      );
+    }
     return pairs.every(([name, value]) =>
       jar.some((c) => c.name === name && c.value === value),
     );
@@ -196,19 +382,32 @@ export class CookieCapture {
     details: WebRequestDetails,
     headers: string[],
     send: SendRecord | undefined,
+    quarantinedResponse = false,
   ): void {
     const rec = this.d.tabs.get(details.tabId);
     if (!rec) return;
     this.recordResponse(details.tabId, details.url);
     if (headers.length === 0) return;
+    if (quarantinedResponse) {
+      this.d.log(
+        "warn",
+        `ignored ${headers.length} Set-Cookie of a quarantined pre-reload request`,
+        details.url,
+      );
+      return;
+    }
     const containerId = rec.containerId;
     // A request that went out before the tab's rules applied carried the real profile's cookies: never import its
-    // answer. Shortly after the assignment Chrome may still apply the old (no) rules, so frames whose sent Cookie
-    // header is known must also carry nothing but container cookies. (Later on, a header with an already rotated
-    // value is normal and must not cost the response its Set-Cookie.)
+    // answer. Shortly after the assignment Chrome may still apply the old (no) rules, so frames/subresources whose sent
+    // Cookie header is known must also carry nothing but container cookies. Missing send records for tabs assigned in
+    // this worker's lifetime started before listeners ran (untracked pre-assignment requests).
+    const untrackedFresh =
+      send === undefined &&
+      (rec.activeSince === null || rec.activeSince >= this.workerStartedAt);
     const sentAt = send?.sentAt ?? details.timeStamp;
     const foreign =
       rec.activeSince === null ||
+      untrackedFresh ||
       sentAt < rec.activeSince ||
       (send !== undefined &&
         sentAt < rec.activeSince + ASSIGNMENT_LAG_MS &&
@@ -253,8 +452,16 @@ export class CookieCapture {
       }
       const previous = jar.get(parsed.cookie);
       const outcome = jar.upsert(parsed.cookie, { now });
-      if (CHANGED.has(outcome))
+      if (CHANGED.has(outcome)) {
+        if (previous)
+          this.rememberRecentValue(
+            containerId,
+            previous.name,
+            previous.value,
+            now,
+          );
         changes.push(toChange(parsed.cookie, outcome, previous));
+      }
     }
     if (skipped > 0)
       this.d.log(
@@ -385,13 +592,14 @@ export class CookieCapture {
     path: string,
     at: number,
   ): Promise<CookieSnapshotReply> {
+    if (this.quarantined.has(tabId)) return { ok: false };
     const rec = this.d.tabs.get(tabId);
     const origin = senderOrigin(sender);
     if (!rec || rec.activeSince === null || !origin) return { ok: false };
     const host = hostnameOf(new URL(origin).hostname);
     const topLevelSite = senderTopLevelSite(sender, rec.topLevelSite);
     const jar = this.d.containers.jar(rec.containerId);
-    const now = Date.now();
+    const now = this.now();
     const before = jar.all(); // a deletion's previous value (the write parses the identity itself)
     const { parsed, outcome } = jar.applyDocumentCookieWrite(host, value, {
       secure: isSecureUrl(`${origin}/`),
@@ -400,16 +608,22 @@ export class CookieCapture {
       now,
     });
     if (parsed.ok && CHANGED.has(outcome)) {
+      const previous = before.find(
+        (c) => cookieKey(c) === cookieKey(parsed.cookie),
+      );
+      if (previous)
+        this.rememberRecentValue(
+          rec.containerId,
+          previous.name,
+          previous.value,
+          now,
+        );
       this.d.containers.touchJar(rec.containerId);
       const from = Number.isFinite(at)
         ? Math.min(now, Math.max(now - 5_000, at))
         : now;
       const work = this.afterJarChange(rec.containerId, from, [
-        toChange(
-          parsed.cookie,
-          outcome,
-          before.find((c) => cookieKey(c) === cookieKey(parsed.cookie)),
-        ),
+        toChange(parsed.cookie, outcome, previous),
       ]);
       this.track(rec.containerId, work);
       await work; // the reply doubles as the shim's fetch barrier: rules carry the cookie from here on
